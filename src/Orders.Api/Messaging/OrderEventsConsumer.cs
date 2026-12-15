@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using Confluent.Kafka;
@@ -121,7 +122,7 @@ public sealed class OrderEventsConsumer(
         _ => ex.InnerException is { } inner && IsTransient(inner),
     };
 
-    private static bool TryReadHeaders(Headers? headers, out Guid messageId, out string? type, out string problem)
+    private static bool TryReadHeaders(Headers? headers, out Guid messageId, [NotNullWhen(true)] out string? type, out string problem)
     {
         messageId = Guid.Empty;
         type = headers is not null && headers.TryGetLastBytes(MessageHeaders.Type, out var t) ? Encoding.UTF8.GetString(t) : null;
