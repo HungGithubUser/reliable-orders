@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Confluent.Kafka;
 using Npgsql;
 using Orders.Api.ReadModel;
@@ -36,7 +38,7 @@ public sealed class OrderEventsConsumer(
             while (!ct.IsCancellationRequested)
             {
                 var result = consumer.Consume(ct);
-                await HandleWithRetryAsync(result.Message, ct);
+                await HandleWithRetryAsync(result, ct);
                 consumer.Commit(result);
             }
         }
@@ -49,10 +51,18 @@ public sealed class OrderEventsConsumer(
         }
     }
 
-    private async Task HandleWithRetryAsync(Message<string, string> message, CancellationToken ct)
+    private async Task HandleWithRetryAsync(ConsumeResult<string, string> result, CancellationToken ct)
     {
-        var messageId = Guid.Parse(MessageHeaders.Read(message.Headers, MessageHeaders.MessageId));
-        var type = MessageHeaders.Read(message.Headers, MessageHeaders.Type);
+        var message = result.Message;
+
+        // Read the headers inside the error handling: a message we cannot even identify is a poison
+        // message too. Throwing here would stop the whole service (BackgroundServiceExceptionBehavior.StopHost).
+        if (!TryReadHeaders(message.Headers, out var messageId, out var type, out var problem))
+        {
+            log.LogError("Dead-lettering message at {Position}: {Problem}", result.TopicPartitionOffset, problem);
+            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), type ?? "unknown", message.Value ?? "", problem, ct);
+            return;
+        }
 
         for (var attempt = 1; ; attempt++)
         {
@@ -71,15 +81,47 @@ public sealed class OrderEventsConsumer(
             {
                 // A poison message must not block the partition forever: park it and move on.
                 log.LogError(ex, "Dead-lettering {MessageId} after {Attempts} attempts", messageId, attempt);
-                await using var cmd = db.CreateCommand(
-                    "insert into dead_letters (message_id, type, payload, error) values ($1, $2, $3, $4) on conflict do nothing");
-                cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
-                cmd.Parameters.Add(new NpgsqlParameter { Value = type });
-                cmd.Parameters.Add(new NpgsqlParameter { Value = message.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { Value = ex.Message });
-                await cmd.ExecuteNonQueryAsync(ct);
+                await DeadLetterAsync(messageId, type, message.Value, ex.Message, ct);
                 return;
             }
         }
+    }
+
+    private static bool TryReadHeaders(Headers? headers, out Guid messageId, out string? type, out string problem)
+    {
+        messageId = Guid.Empty;
+        type = headers is not null && headers.TryGetLastBytes(MessageHeaders.Type, out var t) ? Encoding.UTF8.GetString(t) : null;
+        if (headers is null || !headers.TryGetLastBytes(MessageHeaders.MessageId, out var id))
+        {
+            problem = $"Missing header {MessageHeaders.MessageId}";
+            return false;
+        }
+        if (!Guid.TryParse(Encoding.UTF8.GetString(id), out messageId))
+        {
+            problem = $"Invalid header {MessageHeaders.MessageId}";
+            return false;
+        }
+        if (type is null)
+        {
+            problem = $"Missing header {MessageHeaders.Type}";
+            return false;
+        }
+        problem = "";
+        return true;
+    }
+
+    /// <summary>A message without a usable id gets a stable one from its position, so a redelivery is not parked twice.</summary>
+    private static Guid IdFromPosition(TopicPartitionOffset position) =>
+        new(MD5.HashData(Encoding.UTF8.GetBytes($"{position.Topic}/{position.Partition.Value}/{position.Offset.Value}")));
+
+    private async Task DeadLetterAsync(Guid messageId, string type, string payload, string error, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand(
+            "insert into dead_letters (message_id, type, payload, error) values ($1, $2, $3, $4) on conflict do nothing");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = type });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = payload });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = error });
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 }
