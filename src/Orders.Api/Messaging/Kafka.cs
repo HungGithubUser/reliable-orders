@@ -41,6 +41,8 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
             BootstrapServers = options.BootstrapServers,
             Acks = Acks.All,            // wait for all in-sync replicas
             EnableIdempotence = true,   // broker drops producer retries, and keeps per-partition order
+            MessageTimeoutMs = 30_000,  // give up on a hanging broker after 30 s instead of the default 5 minutes;
+                                        // the relay's transaction stays open while it waits
         }).Build();
     }
 

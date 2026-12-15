@@ -38,8 +38,20 @@ public sealed class OrderEventsConsumer(
             while (!ct.IsCancellationRequested)
             {
                 var result = consumer.Consume(ct);
-                await HandleWithRetryAsync(result, ct);
-                consumer.Commit(result);
+                try
+                {
+                    await HandleWithRetryAsync(result, ct);
+                    consumer.Commit(result);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    // Last line of defence. An exception must never stop the host, and must never skip the message:
+                    // without the Seek, the next Consume would return the following message and its commit would
+                    // silently move past this one.
+                    log.LogError(ex, "Unexpected failure at {Position}, reading it again", result.TopicPartitionOffset);
+                    consumer.Seek(result.TopicPartitionOffset);
+                    await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -64,7 +76,9 @@ public sealed class OrderEventsConsumer(
             return;
         }
 
-        for (var attempt = 1; ; attempt++)
+        var attempts = 0;
+        var outageRetries = 0;
+        while (true)
         {
             try
             {
@@ -72,20 +86,40 @@ public sealed class OrderEventsConsumer(
                 if (!applied) log.LogInformation("Skipped duplicate message {MessageId}", messageId);
                 return;
             }
-            catch (Exception ex) when (attempt < MaxAttempts && !ct.IsCancellationRequested)
+            catch (Exception ex) when (IsTransient(ex) && !ct.IsCancellationRequested)
             {
-                log.LogWarning(ex, "Attempt {Attempt} failed for {MessageId}", attempt, messageId);
-                await Task.Delay(TimeSpan.FromMilliseconds(100 * Math.Pow(2, attempt)), ct);
+                // The database or network is unavailable. That is not the message's fault, so it is never
+                // dead-lettered for it: wait and try again for as long as the outage lasts. The partition waits
+                // too, which is what we want while the dependency is down. Consumer lag is the alert.
+                outageRetries++;
+                var delay = TimeSpan.FromMilliseconds(Math.Min(200 * Math.Pow(2, Math.Min(outageRetries, 8)), 30_000));
+                log.LogWarning(ex, "Dependency unavailable while handling {MessageId}, retrying in {Delay}", messageId, delay);
+                await Task.Delay(delay, ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
+                if (++attempts < MaxAttempts)
+                {
+                    log.LogWarning(ex, "Attempt {Attempt} failed for {MessageId}", attempts, messageId);
+                    await Task.Delay(TimeSpan.FromMilliseconds(100 * Math.Pow(2, attempts)), ct);
+                    continue;
+                }
+
                 // A poison message must not block the partition forever: park it and move on.
-                log.LogError(ex, "Dead-lettering {MessageId} after {Attempts} attempts", messageId, attempt);
+                log.LogError(ex, "Dead-lettering {MessageId} after {Attempts} attempts", messageId, attempts);
                 await DeadLetterAsync(messageId, type, message.Value, ex.Message, ct);
                 return;
             }
         }
     }
+
+    /// <summary>Failures of the infrastructure, not of the message: connection refused or reset, timeouts, failover.</summary>
+    private static bool IsTransient(Exception ex) => ex switch
+    {
+        NpgsqlException { IsTransient: true } => true,
+        TimeoutException => true,
+        _ => ex.InnerException is { } inner && IsTransient(inner),
+    };
 
     private static bool TryReadHeaders(Headers? headers, out Guid messageId, out string? type, out string problem)
     {

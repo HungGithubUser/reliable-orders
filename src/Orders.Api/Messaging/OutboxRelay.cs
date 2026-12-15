@@ -10,6 +10,7 @@ namespace Orders.Api.Messaging;
 public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher, ILogger<OutboxRelay> log) : BackgroundService
 {
     public const int BatchSize = 100;
+    private const long RelayLockKey = 0x6F7574626F78; // "outbox"
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -37,8 +38,16 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
-        // FOR UPDATE SKIP LOCKED: a second relay instance skips rows the first one is busy with
-        // instead of publishing them twice or blocking.
+        // Every API replica runs a relay, but only one may publish at a time: if two did, replica B could
+        // publish OrderPaid while replica A is still publishing OrderPlaced for the same order.
+        // The advisory lock is held until this transaction ends; a replica that does not get it skips the batch.
+        await using (var lockCmd = new NpgsqlCommand("select pg_try_advisory_xact_lock($1)", conn, tx))
+        {
+            lockCmd.Parameters.Add(new NpgsqlParameter { Value = RelayLockKey });
+            if (!(bool)(await lockCmd.ExecuteScalarAsync(ct))!) return 0;
+        }
+
+        // FOR UPDATE SKIP LOCKED stays as a second line of defence: rows are never published twice concurrently.
         var batch = new List<OutboxMessage>();
         await using (var select = new NpgsqlCommand("""
             select id, stream_id, type, payload::text
