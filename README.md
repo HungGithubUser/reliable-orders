@@ -68,6 +68,18 @@ The cost is on the writers: PostgreSQL serializes the commits of all transaction
 - A handler that hangs on offset 10 while 11..99 finish: the committed offset stays at 10; the next instance processes 10 and re-delivers 11..99 (duplicates, never loss).
 - A second instance joins mid-work (the last 600 messages are produced only once it owns partitions; it handled 212 to 764 of 1,500 over three runs): no key ran on both at once, every key stayed in order, nothing was lost.
 
+## Is it healthy? Health checks and metrics
+
+[`ReliabilityMonitor`](src/Orders.Api/Messaging/ReliabilityMonitor.cs) reads three numbers every 10 s: unpublished outbox rows, the age of the oldest one, and dead letters not yet replayed or skipped. They are exported as metrics (meter `Orders.Reliability`: `orders.outbox.unpublished`, `orders.outbox.oldest_unpublished_age`, `orders.dead_letters.open`) and drive the readiness check:
+
+```bash
+curl http://localhost:<port>/health/live    # 200 while the process runs: restarting it does not fix a database or broker outage
+curl http://localhost:<port>/health/ready   # Healthy; Degraded (200) if the oldest unpublished row is over 2 min old or dead letters wait;
+                                   # Unhealthy (503) if it is over 10 min old, or the database cannot be read
+```
+
+Thresholds are in the `Monitoring` configuration section. [`ReliabilityMonitorTests`](tests/Orders.Tests/ReliabilityMonitorTests.cs) cover a row stuck for 15 minutes, an open dead letter (health and gauge), an unreadable database, and both endpoints over HTTP.
+
 ## Operating parked messages
 
 ```bash
