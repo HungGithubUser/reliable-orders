@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Npgsql;
 using Orders.Api.Application;
 using Orders.Api.Domain;
@@ -22,6 +23,10 @@ builder.Services.AddHostedService<OutboxRelay>();
 builder.Services.AddSingleton<OutboxCleanup>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxCleanup>());
 builder.Services.AddHostedService<OrderEventsConsumer>();
+builder.Services.AddSingleton(builder.Configuration.GetSection("Monitoring").Get<ReliabilityMonitorOptions>() ?? new ReliabilityMonitorOptions());
+builder.Services.AddSingleton<ReliabilityMonitor>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ReliabilityMonitor>());
+builder.Services.AddHealthChecks().AddCheck<ReliabilityMonitor>("messaging", tags: ["ready"]);
 builder.Services.AddProblemDetails();
 
 var app = builder.Build();
@@ -76,6 +81,20 @@ app.MapPost("/admin/dead-letters/{key}/replay", async (string key, DeadLetterRep
 
 app.MapPost("/admin/dead-letters/messages/{messageId:guid}/skip", async (Guid messageId, DeadLetterReplayer replayer, CancellationToken ct) =>
     await replayer.SkipAsync(messageId, ct) ? Results.NoContent() : Results.NotFound());
+
+// Liveness only says the process runs: restarting pods does not fix a database or broker outage.
+// Readiness reports the messaging numbers: 503 when events stopped leaving the service, 200 with "Degraded" when they are late
+// or dead letters wait. Scrape the same numbers as metrics from the "Orders.Reliability" meter.
+app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/health/ready", new HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("ready"),
+    ResponseWriter = (context, report) => context.Response.WriteAsJsonAsync(new
+    {
+        status = report.Status.ToString(),
+        checks = report.Entries.Select(e => new { name = e.Key, status = e.Value.Status.ToString(), e.Value.Description, e.Value.Data }),
+    }),
+});
 
 app.Run();
 
