@@ -45,6 +45,10 @@ curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment 
 curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
 ```
 
+## Sequence ids are not commit order
+
+[`CommitOrderTests`](tests/Orders.Tests/CommitOrderTests.cs) show on real PostgreSQL why the relay asks for `published_at is null` instead of "id greater than the last one published": a transaction that took a lower id but commits later is skipped forever by a watermark reader. They also cover the safe watermark (`(xid8, id)` below `pg_snapshot_xmin`), the xmin filter alone failing, and why one order's events cannot commit out of order here (the unique `(stream_id, version)` makes the second writer wait and fail). Write-up: [The outbox relay that silently skips messages](https://hunggithubuser.github.io/reliable-backend/blog/outbox-commit-order-postgresql.html).
+
 ## Per-key parallel consumer, measured
 
 [`KeyedParallelConsumer`](src/Orders.Api/Messaging/KeyedParallelConsumer.cs) is a building block, not wired into the API (the projector is fast enough serially). [`KeyedParallelConsumerTests`](tests/Orders.Tests/KeyedParallelConsumerTests.cs) run it on a real broker:
