@@ -26,7 +26,7 @@ public sealed class RetryingStrategyTests(ITestOutputHelper output) : IAsyncLife
     public sealed class Order { public Guid Id { get; set; } public string Customer { get; set; } = ""; }
     public sealed class OutboxMessage { public long Id { get; set; } public Guid OrderId { get; set; } public string Type { get; set; } = ""; }
 
-    sealed class OutboxDb(string cs, IInterceptor? interceptor) : DbContext
+    sealed class OutboxDb(string cs, IInterceptor? interceptor, List<string>? log = null) : DbContext
     {
         public DbSet<Order> Orders => Set<Order>();
         public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
@@ -34,6 +34,9 @@ public sealed class RetryingStrategyTests(ITestOutputHelper output) : IAsyncLife
         {
             b.UseNpgsql(cs, o => o.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromMilliseconds(200), errorCodesToAdd: null));
             if (interceptor is not null) b.AddInterceptors(interceptor);
+            if (log is not null)
+                b.LogTo(m => { lock (log) log.Add(m.Trim().Split('\n')[0]); },
+                    [CoreEventId.SaveChangesFailed, CoreEventId.ExecutionStrategyRetrying, RelationalEventId.CommandError], Microsoft.Extensions.Logging.LogLevel.Information);
         }
     }
 
@@ -79,38 +82,50 @@ public sealed class RetryingStrategyTests(ITestOutputHelper output) : IAsyncLife
         Assert.IsType<InvalidOperationException>(ex);
     }
 
-    public enum Attempt { ReuseTheTrackedContext, ClearTheChangeTrackerFirst }
+    public enum Attempt { ReuseTheTrackedContext, ClearTheChangeTrackerFirst, NewContextPerAttempt, ReuseWithAStableOrderId }
 
     [Theory]
     [InlineData(Attempt.ReuseTheTrackedContext)]
     [InlineData(Attempt.ClearTheChangeTrackerFirst)]
+    [InlineData(Attempt.NewContextPerAttempt)]
+    [InlineData(Attempt.ReuseWithAStableOrderId)]
     public async Task A_transient_failure_mid_transaction_and_the_retried_block(Attempt attempt)
     {
         var customer = $"c-{attempt}-{Guid.NewGuid():N}"[..40];
-        var killer = new KillBeforeFirstOutboxInsert(_postgres.GetConnectionString());
-        await using var db = new OutboxDb(_postgres.GetConnectionString(), killer);
+        var cs = _postgres.GetConnectionString();
+        var killer = new KillBeforeFirstOutboxInsert(cs);
+        var log = new List<string>();
+        await using var db = new OutboxDb(cs, killer, log);
         var attempts = 0;
+        var statesAtStart = new List<string>();
+        var stableOrderId = Guid.NewGuid();                                  // e.g. derived from the incoming message id
 
         var strategy = db.Database.CreateExecutionStrategy();
-        await strategy.ExecuteAsync(async () =>
+        var error = await Record.ExceptionAsync(() => strategy.ExecuteAsync(async () =>
         {
             attempts++;
             if (attempt == Attempt.ClearTheChangeTrackerFirst) db.ChangeTracker.Clear();
-            await using var tx = await db.Database.BeginTransactionAsync();
-            var order = new Order { Id = Guid.NewGuid(), Customer = customer };
-            db.Orders.Add(order);
-            await db.SaveChangesAsync();                                     // the order row, inside the transaction
-            db.Outbox.Add(new OutboxMessage { OrderId = order.Id, Type = customer });
-            await db.SaveChangesAsync();                                     // the outbox row: the connection is killed here, once
+            await using var fresh = attempt == Attempt.NewContextPerAttempt ? new OutboxDb(cs, killer, log) : null;
+            var ctx = fresh ?? db;
+            statesAtStart.Add($"attempt {attempts}: [{string.Join(", ", ctx.ChangeTracker.Entries().Select(e => $"{e.Entity.GetType().Name}:{e.State}"))}]");
+            await using var tx = await ctx.Database.BeginTransactionAsync();
+            var order = new Order { Id = attempt == Attempt.ReuseWithAStableOrderId ? stableOrderId : Guid.NewGuid(), Customer = customer };
+            ctx.Orders.Add(order);
+            await ctx.SaveChangesAsync();                                    // the order row, inside the transaction
+            ctx.Outbox.Add(new OutboxMessage { OrderId = order.Id, Type = customer });
+            await ctx.SaveChangesAsync();                                    // the outbox row: the connection is killed here, once
             await tx.CommitAsync();
-        });
+        }));
 
         var (orders, outbox, orphans) = await CountAsync(customer);
-        var tracked = db.ChangeTracker.Entries().Select(e => $"{e.Entity.GetType().Name}:{e.State}");
-        output.WriteLine($"{attempt}: attempts {attempts}, connection kills {killer.Kills}, outbox INSERT commands {killer.OutboxInsertCommands}; in the database: {orders} order(s), {outbox} outbox message(s), {orphans} pointing at an order that does not exist; tracked afterwards: {string.Join(", ", tracked)}");
+        output.WriteLine($"{attempt}: attempts {attempts}, connection kills {killer.Kills}, outbox INSERT commands {killer.OutboxInsertCommands}; " +
+                         $"result: {(error is null ? "ExecuteAsync returned normally" : $"{error.GetType().Name}: {error.Message.Split('\n')[0]}")}; " +
+                         $"in the database: {orders} order(s), {outbox} outbox message(s), {orphans} pointing at an order that does not exist");
+        output.WriteLine($"  change tracker at the start of each attempt: {string.Join(" | ", statesAtStart)}");
+        lock (log) output.WriteLine($"  EF log events: {string.Join(" || ", log.Select(l => l.Length > 140 ? l[..140] : l))}");
 
-        Assert.Equal(2, attempts);
-        Assert.Equal(1, orders);
-        if (attempt == Attempt.ClearTheChangeTrackerFirst) { Assert.Equal(1, outbox); Assert.Equal(0, orphans); }
+        if (attempt == Attempt.ReuseTheTrackedContext) { Assert.Null(error); Assert.Equal((1, 2, 1), (orders, outbox, orphans)); }
+        if (attempt is Attempt.ClearTheChangeTrackerFirst or Attempt.NewContextPerAttempt) { Assert.Null(error); Assert.Equal((1, 1, 0), (orders, outbox, orphans)); }
+        if (attempt == Attempt.ReuseWithAStableOrderId) { Assert.IsType<InvalidOperationException>(error); Assert.Equal((0, 0, 0), (orders, outbox, orphans)); }
     }
 }
