@@ -76,6 +76,8 @@ public sealed class FrozenDatabaseTests(ITestOutputHelper output) : IAsyncLifeti
     [InlineData("Command Timeout=3")]
     [InlineData("Command Timeout=3;Cancellation Timeout=-1")]
     [InlineData("Command Timeout=3;Timeout=5")]
+    [InlineData("Command Timeout=3;GSS Encryption Mode=Disable")]
+    [InlineData("Command Timeout=3;SSL Mode=Disable")]
     public async Task A_commit_that_times_out_can_still_commit(string settings)
     {
         await using var conn = new NpgsqlConnection(Cs("Pooling=false;" + settings));
@@ -110,9 +112,12 @@ public sealed class FrozenDatabaseTests(ITestOutputHelper output) : IAsyncLifeti
 
         await _postgres.PauseAsync();
         Exception? first;
+        double openSeconds;
         await using (var conn = new NpgsqlConnection(cs))
         {
+            var openClock = Stopwatch.StartNew();
             await conn.OpenAsync();                                   // from the pool: no round trip, so this succeeds
+            openSeconds = openClock.Elapsed.TotalSeconds;
             await using var cmd = new NpgsqlCommand("SELECT 1", conn);
             first = await Record.ExceptionAsync(() => cmd.ExecuteScalarAsync());
         }
@@ -128,7 +133,7 @@ public sealed class FrozenDatabaseTests(ITestOutputHelper output) : IAsyncLifeti
             await cmd.ExecuteScalarAsync();
         }
         catch (Exception ex) { second = ex; }
-        output.WriteLine($"pooled: during the freeze, Open succeeded and the query failed with {(first is null ? "no exception" : Describe(first))}; "
+        output.WriteLine($"pooled: during the freeze, Open succeeded in {openSeconds:0.000} s and the query failed with {(first is null ? "no exception" : Describe(first))}; "
             + $"after the server came back, the next Open+query {(second is null ? "worked" : "failed: " + Describe(second))} ({clock.Elapsed.TotalSeconds:0.0} s)");
         Assert.NotNull(first);
         Assert.Null(second);
