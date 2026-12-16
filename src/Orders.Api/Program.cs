@@ -17,6 +17,8 @@ builder.Services.AddSingleton<OrderCommands>();
 builder.Services.AddSingleton<OrderSummaryProjector>();
 builder.Services.AddSingleton<IMessagePublisher, KafkaPublisher>();
 builder.Services.AddHostedService<OutboxRelay>();
+builder.Services.AddSingleton<OutboxCleanup>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<OutboxCleanup>());
 builder.Services.AddHostedService<OrderEventsConsumer>();
 builder.Services.AddProblemDetails();
 
