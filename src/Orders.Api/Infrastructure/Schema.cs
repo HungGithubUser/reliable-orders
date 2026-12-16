@@ -5,6 +5,8 @@ namespace Orders.Api.Infrastructure;
 public sealed class Schema(NpgsqlDataSource db)
 {
     public const string Sql = """
+        -- Several replicas (or test hosts) may start at once; CREATE OR REPLACE FUNCTION fails when run concurrently.
+        select pg_advisory_xact_lock(7426);
         create table if not exists events (
             global_position bigserial primary key,
             stream_id       uuid        not null,
@@ -24,6 +26,15 @@ public sealed class Schema(NpgsqlDataSource db)
             published_at timestamptz null
         );
         create index if not exists outbox_unpublished on outbox (created_at, id) where published_at is null;
+        -- Wake the relay when outbox rows commit, instead of waiting for its next poll. NOTIFY is delivered only when
+        -- the inserting transaction commits (never for a rollback), and repeated notifications in one transaction
+        -- collapse into one. Statement-level, so a 50-row insert sends one notification, not 50.
+        create or replace function outbox_notify() returns trigger language plpgsql as $$
+        begin
+            perform pg_notify('outbox', '');
+            return null;
+        end $$;
+        create or replace trigger outbox_notify after insert on outbox for each statement execute function outbox_notify();
 
         create table if not exists processed_messages (
             consumer     text not null,
