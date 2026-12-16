@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/HungGithubUser/reliable-orders/actions/workflows/ci.yml/badge.svg)](https://github.com/HungGithubUser/reliable-orders/actions/workflows/ci.yml)
 
-A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no lost messages, no double processing, no silent overwrites. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no framework magic, so every guarantee is visible in under 700 lines of code.
+A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no lost messages, no double processing, no silent overwrites. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no framework magic, so every guarantee is visible in plain code (about 1,100 lines without comments and blank lines).
 
 ## The problems it solves
 
@@ -117,9 +117,11 @@ The suite covers the pure decisions, concurrency conflicts, outbox atomicity, th
 
 - **At-least-once, not exactly-once.** The outbox guarantees a message is sent at least once; idempotent consumers make the duplicates harmless. That is cheaper and more portable than distributed transactions.
 - **One relay publishes at a time.** Every replica runs a relay, but a transaction-scoped advisory lock lets only one publish at a time, so two replicas cannot interleave one order's events (`RelayConcurrencyTests`). Throughput is therefore one relay's throughput; partition the outbox by stream if you outgrow it.
-- **Outbox cleanup.** [`OutboxCleanup`](src/Orders.Api/Messaging/OutboxCleanup.cs) deletes rows published more than 7 days ago, 1,000 at a time, every 10 minutes. Unpublished rows are never deleted, however old: they are a reason to alert, not garbage.
+- **Outbox cleanup.** [`OutboxCleanup`](src/Orders.Api/Messaging/OutboxCleanup.cs) deletes rows published more than 7 days ago, 1,000 at a time, every 10 minutes. Unpublished rows are never deleted, however old: they are a reason to alert, not garbage. Processed-message ids are deleted after 14 days, longer than Kafka's default 7-day retention, so a redelivered message is still recognised.
 - **Read-your-writes.** The read model lags slightly behind commands. Clients that need their own write immediately can read the event stream or wait for the projection.
 
 ## About
 
-Built by [Duong Quang Hung](https://hunggithubuser.github.io), a .NET backend engineer who makes event-driven systems reliable. Available part-time for EU teams.
+Built by [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), a .NET backend engineer who makes event-driven systems reliable. Available part-time for EU teams.
+
+Want the same checks run on your own system? The [message-processing reliability review](https://hunggithubuser.github.io/reliable-backend/review.html) goes through your consumers, outbox and retries, reproduces the worst findings with failing tests, and gives you a short written report. Here is a [sample report](https://hunggithubuser.github.io/reliable-backend/sample-review.html) on this repo; all seven of its findings have since been fixed here.
