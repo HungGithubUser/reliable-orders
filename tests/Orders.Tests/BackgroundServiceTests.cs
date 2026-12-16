@@ -48,6 +48,17 @@ public class BackgroundServiceTests(Infrastructure infra, ITestOutputHelper outp
         }
     }
 
+    sealed class Capture : ILoggerProvider, ILogger
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Errors = new();
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Error;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        { if (logLevel >= LogLevel.Error) Errors.Enqueue($"{logLevel} {eventId.Name}: {formatter(state, exception).Split('\n')[0]} ({exception?.GetType().Name})"); }
+        public void Dispose() { }
+    }
+
     [Theory]
     [InlineData(BackgroundServiceExceptionBehavior.StopHost)]
     [InlineData(BackgroundServiceExceptionBehavior.Ignore)]
@@ -55,7 +66,10 @@ public class BackgroundServiceTests(Infrastructure infra, ITestOutputHelper outp
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
+        var capture = new Capture();
+        builder.Logging.AddProvider(capture);
         builder.Services.Configure<HostOptions>(o => o.BackgroundServiceExceptionBehavior = behavior);
+        Environment.ExitCode = 0;
         builder.Services.AddSingleton<Heartbeat>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Heartbeat>());
         builder.Services.AddSingleton<Failing>();
@@ -93,6 +107,7 @@ public class BackgroundServiceTests(Infrastructure infra, ITestOutputHelper outp
         }
         if (!run.IsCompleted) lifetime.StopApplication();
         await run;
+        output.WriteLine($"  errors logged: {capture.Errors.Count}: {string.Join(" | ", capture.Errors)}; Environment.ExitCode after the run: {Environment.ExitCode}");
     }
 
     // ---------------------------------------------------------------------------------------------------------------
