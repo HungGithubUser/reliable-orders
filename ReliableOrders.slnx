@@ -6,5 +6,6 @@
     <Project Path="tests/Orders.Tests/Orders.Tests.csproj" />
     <Project Path="tests/MassTransitOutbox.Tests/MassTransitOutbox.Tests.csproj" />
     <Project Path="tests/RabbitMqConfirms.Tests/RabbitMqConfirms.Tests.csproj" />
+    <Project Path="tests/EfConcurrency.Tests/EfConcurrency.Tests.csproj" />
   </Folder>
 </Solution>
