@@ -14,6 +14,7 @@ A small .NET 10 order service that shows how to make an event-driven backend **r
 | A client retries a timed-out request and creates a duplicate | **Client-chosen ids + idempotent decisions**: repeating a command that already succeeded is a no-op | [`OrderDecider`](src/Orders.Api/Domain/Order.cs) |
 | Events for one entity arrive out of order | **Kafka key = order id**, idempotent producer, relay stops at the first failure | [`KafkaPublisher`](src/Orders.Api/Messaging/Kafka.cs), [`OutboxRelay`](src/Orders.Api/Messaging/OutboxRelay.cs) |
 | One bad message blocks the whole partition forever | **Retry with backoff, then dead-letter** table | [`OrderEventsConsumer`](src/Orders.Api/Messaging/OrderEventsConsumer.cs) |
+| After a message is dead-lettered, the same order's next events are applied without it (OrderPaid before OrderPlaced) | **Per-entity parking**: later messages with the same key are parked behind it while other orders keep flowing; an admin endpoint replays them in order, or skips a message that should never apply | [`OrderEventsConsumer`](src/Orders.Api/Messaging/OrderEventsConsumer.cs), [`DeadLetterReplayer`](src/Orders.Api/Messaging/DeadLetterReplayer.cs) |
 | A consumer crashes after processing but before committing its offset | **Commit the offset only after** the handler's transaction committed; redelivery is safe | [`OrderEventsConsumer`](src/Orders.Api/Messaging/OrderEventsConsumer.cs) |
 
 ## How it fits together
@@ -42,6 +43,16 @@ curl -X PUT  localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001 -H "Cont
 curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment -H "Content-Type: application/json" -d '{"paymentId":"pay-1"}'
 curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
 ```
+
+## Operating parked messages
+
+```bash
+curl      localhost:5000/admin/dead-letters/{orderId}                    # what is parked for this order, in arrival order
+curl -X POST localhost:5000/admin/dead-letters/messages/{messageId}/skip  # a message that should never be applied
+curl -X POST localhost:5000/admin/dead-letters/{orderId}/replay           # after the fix: apply them in order
+```
+
+Replay stops at the first message that still fails (HTTP 409) and applies nothing after it, and it is safe to repeat. Protect these endpoints with your admin authorization; the sample leaves them open.
 
 ## Tests
 
