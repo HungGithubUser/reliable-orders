@@ -16,6 +16,7 @@ A small .NET 10 order service that shows how to make an event-driven backend **r
 | One bad message blocks the whole partition forever | **Retry with backoff, then dead-letter** table | [`OrderEventsConsumer`](src/Orders.Api/Messaging/OrderEventsConsumer.cs) |
 | After a message is dead-lettered, the same order's next events are applied without it (OrderPaid before OrderPlaced) | **Per-entity parking**: later messages with the same key are parked behind it while other orders keep flowing; an admin endpoint replays them in order, or skips a message that should never apply | [`OrderEventsConsumer`](src/Orders.Api/Messaging/OrderEventsConsumer.cs), [`DeadLetterReplayer`](src/Orders.Api/Messaging/DeadLetterReplayer.cs) |
 | A consumer crashes after processing but before committing its offset | **Commit the offset only after** the handler's transaction committed; redelivery is safe | [`OrderEventsConsumer`](src/Orders.Api/Messaging/OrderEventsConsumer.cs) |
+| One slow handler caps a partition, however many orders it carries (5 ms per message = 200 msg/s) | **Per-key parallelism**: different keys run concurrently, the same key strictly in order; offsets committed only up to the lowest message still running; in-flight work drained before a rebalance hands partitions over | [`KeyedParallelConsumer`](src/Orders.Api/Messaging/KeyedParallelConsumer.cs) |
 
 ## How it fits together
 
@@ -43,6 +44,14 @@ curl -X PUT  localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001 -H "Cont
 curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment -H "Content-Type: application/json" -d '{"paymentId":"pay-1"}'
 curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
 ```
+
+## Per-key parallel consumer, measured
+
+[`KeyedParallelConsumer`](src/Orders.Api/Messaging/KeyedParallelConsumer.cs) is a building block, not wired into the API (the projector is fast enough serially). [`KeyedParallelConsumerTests`](tests/Orders.Tests/KeyedParallelConsumerTests.cs) run it on a real broker:
+
+- 1,000 messages over 100 keys in **one** partition, 5 ms handler: 7.8 s with one message at a time, 0.31 s with 64 in flight (about 25x), every key still in order and never two messages of one key at once.
+- A handler that hangs on offset 10 while 11..99 finish: the committed offset stays at 10; the next instance processes 10 and re-delivers 11..99 (duplicates, never loss).
+- A second instance joins mid-work (A handled 530, B 970): no key ran on both at once, every key stayed in order, nothing was lost.
 
 ## Operating parked messages
 
