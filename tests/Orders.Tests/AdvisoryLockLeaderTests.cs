@@ -19,15 +19,27 @@ public class AdvisoryLockLeaderTests(Infrastructure infra, ITestOutputHelper out
         return (long)(await cmd.ExecuteScalarAsync())! > 0;
     }
 
-    [Fact]
-    public async Task A_lock_taken_on_a_pooled_connection_outlives_the_using_block()
+    static async Task<bool> LockHeldByAsync(NpgsqlDataSource observer, long key, int pid)
+    {
+        await using var cmd = observer.CreateCommand("select count(*) from pg_locks where locktype = 'advisory' and granted and objid = @k and pid = @p");
+        cmd.Parameters.AddWithValue("k", (long)(uint)key);
+        cmd.Parameters.AddWithValue("p", pid);
+        return (long)(await cmd.ExecuteScalarAsync())! > 0;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_lock_taken_on_a_pooled_connection_outlives_the_using_block(bool noResetOnClose)
     {
         var key = Random.Shared.Next(1, int.MaxValue);
-        await using var pool = NpgsqlDataSource.Create(infra.PostgresConnectionString);
+        await using var pool = NpgsqlDataSource.Create(infra.PostgresConnectionString + (noResetOnClose ? ";No Reset On Close=true" : ""));
+        int firstPid, secondPid;
         await using var observer = NpgsqlDataSource.Create(infra.PostgresConnectionString + ";Application Name=observer");
 
         await using (var conn = await pool.OpenConnectionAsync())
         {
+            firstPid = conn.ProcessID;
             await using var take = new NpgsqlCommand($"select pg_try_advisory_lock({key})", conn);
             Assert.True((bool)(await take.ExecuteScalarAsync())!);
         }                                                      // connection "closed": back in the pool
@@ -36,11 +48,18 @@ public class AdvisoryLockLeaderTests(Infrastructure infra, ITestOutputHelper out
         var heldTwoSecondsLater = await LockHeldAsync(observer, key);
 
         await using (var conn = await pool.OpenConnectionAsync())   // the pool hands out the same physical connection
-        await using (var cmd = new NpgsqlCommand("select 1", conn))
+        {
+            secondPid = conn.ProcessID;
+            await using var cmd = new NpgsqlCommand("select 1", conn);
             await cmd.ExecuteScalarAsync();
+        }
         var heldAfterReuse = await LockHeldAsync(observer, key);
 
-        output.WriteLine($"lock held after the using block: {heldAfterDispose}; 2 s later: {heldTwoSecondsLater}; after the pooled connection was reused: {heldAfterReuse}");
+        output.WriteLine($"No Reset On Close={noResetOnClose}: same physical connection reused: {firstPid == secondPid}; lock held after the using block: {heldAfterDispose}; 2 s later: {heldTwoSecondsLater}; after the pooled connection was reused: {heldAfterReuse}");
+        Assert.Equal(firstPid, secondPid);
+        Assert.True(heldAfterDispose);
+        Assert.True(heldTwoSecondsLater);
+        Assert.Equal(noResetOnClose, heldAfterReuse);
     }
 
     public enum Work { OnTheLockConnection, OnAPooledConnection }
@@ -53,6 +72,7 @@ public class AdvisoryLockLeaderTests(Infrastructure infra, ITestOutputHelper out
         var key = Random.Shared.Next(1, int.MaxValue);
         var table = $"relay_{Guid.NewGuid():N}";
         await using var pool = NpgsqlDataSource.Create(infra.PostgresConnectionString);
+        await using var observer = NpgsqlDataSource.Create(infra.PostgresConnectionString + ";Application Name=observer");
         await using (var cmd = pool.CreateCommand($"create table {table} (instance text not null, at double precision not null)"))
             await cmd.ExecuteNonQueryAsync();
 
@@ -104,6 +124,7 @@ public class AdvisoryLockLeaderTests(Infrastructure infra, ITestOutputHelper out
         var a = Relay("A");
         while (!leaderSince.ContainsKey("A")) await Task.Delay(10);
         var b = Relay("B");
+        Assert.True(await LockHeldByAsync(observer, key, lockPids["A"]));   // also warms up the observer connection
         await Task.Delay(1000);
 
         // The leader's lock connection dies (a failover, a proxy timeout, an idle-connection killer): simulated here.
@@ -113,7 +134,14 @@ public class AdvisoryLockLeaderTests(Infrastructure infra, ITestOutputHelper out
             killedAt = clock.Elapsed.TotalSeconds;
             await kill.ExecuteScalarAsync();
         }
-        log.Enqueue($"{killedAt:F2}s A's lock connection terminated");
+        log.Enqueue($"{killedAt:F2}s pg_terminate_backend returned for A's lock connection");
+        double? releasedAt = null;
+        while (clock.Elapsed.TotalSeconds < killedAt + 3)
+        {
+            if (!await LockHeldByAsync(observer, key, lockPids["A"])) { releasedAt = clock.Elapsed.TotalSeconds; break; }
+            await Task.Delay(10);
+        }
+        log.Enqueue($"{releasedAt:F2}s observer: A's session no longer holds the lock");
         await Task.Delay(3000);
         stop.Cancel();
         await Task.WhenAll(a, b);
@@ -126,8 +154,9 @@ public class AdvisoryLockLeaderTests(Infrastructure infra, ITestOutputHelper out
         var bSince = leaderSince.GetValueOrDefault("B", double.NaN);
         var aAfterB = rows.Count(x => x.Instance == "A" && x.At >= bSince);
         var bRows = rows.Count(x => x.Instance == "B");
+        var aAfterKill = rows.Count(x => x.Instance == "A" && x.At >= killedAt);
         foreach (var line in log) output.WriteLine("  " + line);
-        output.WriteLine($"{work}: B became leader {bSince - killedAt:F2} s after the kill; rows written by A while B was leader: {aAfterB}; rows by B: {bRows}");
+        output.WriteLine($"{work}: B became leader {bSince - killedAt:F2} s after the kill; lock released {releasedAt - killedAt:F2} s after the kill; rows written by A after the kill: {aAfterKill}; while B was leader: {aAfterB}; rows by B: {bRows}");
 
         Assert.False(double.IsNaN(bSince));                    // the lock was released with the dead session
         if (work == Work.OnTheLockConnection) Assert.Equal(0, aAfterB);
