@@ -24,7 +24,8 @@ public sealed class KeyedParallelConsumer(
     Func<ConsumeResult<string, string>, CancellationToken, Task> handle,
     int maxInFlight = 64,
     TimeSpan? drainTimeout = null,
-    TimeSpan? commitInterval = null)
+    TimeSpan? commitInterval = null,
+    Action<IReadOnlyList<TopicPartition>>? onAssigned = null)
 {
     private readonly object _gate = new();
     private readonly Dictionary<TopicPartition, PartitionState> _partitions = [];
@@ -50,7 +51,11 @@ public sealed class KeyedParallelConsumer(
         config.EnableAutoCommit = false;        // only contiguous completed offsets are committed, by us
         config.EnableAutoOffsetStore = false;
         using var consumer = new ConsumerBuilder<string, string>(config)
-            .SetPartitionsAssignedHandler((_, parts) => { lock (_gate) foreach (var p in parts) _partitions[p] = new PartitionState(); })
+            .SetPartitionsAssignedHandler((_, parts) =>
+            {
+                lock (_gate) foreach (var p in parts) _partitions[p] = new PartitionState();
+                onAssigned?.Invoke(parts); // for logging and metrics (and tests)
+            })
             .SetPartitionsRevokedHandler((c, parts) => DrainAndRelease(c, parts.Select(p => p.TopicPartition).ToList(), commit: true))
             .SetPartitionsLostHandler((c, parts) => DrainAndRelease(c, parts.Select(p => p.TopicPartition).ToList(), commit: false))
             .Build();
