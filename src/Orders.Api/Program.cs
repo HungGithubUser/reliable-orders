@@ -15,6 +15,7 @@ builder.Services.AddSingleton<Schema>();
 builder.Services.AddSingleton<EventStore>();
 builder.Services.AddSingleton<OrderCommands>();
 builder.Services.AddSingleton<OrderSummaryProjector>();
+builder.Services.AddSingleton<DeadLetterReplayer>();
 builder.Services.AddSingleton<IMessagePublisher, KafkaPublisher>();
 builder.Services.AddHostedService<OutboxRelay>();
 builder.Services.AddSingleton<OutboxCleanup>();
@@ -61,6 +62,19 @@ app.MapPost("/orders/{id:guid}/cancellation", async (Guid id, CancelOrder body, 
 // Read side: eventually consistent, built from Kafka by OrderEventsConsumer.
 app.MapGet("/orders/{id:guid}", async (Guid id, OrderSummaryProjector readModel, CancellationToken ct) =>
     await readModel.GetAsync(id, ct) is { } summary ? Results.Ok(summary) : Results.NotFound());
+
+// Operations: parked messages of one order (the Kafka key). In a real service, put these behind admin authorization.
+app.MapGet("/admin/dead-letters/{key}", async (string key, DeadLetterReplayer replayer, CancellationToken ct) =>
+    Results.Ok(await replayer.ListOpenAsync(key, ct)));
+
+app.MapPost("/admin/dead-letters/{key}/replay", async (string key, DeadLetterReplayer replayer, CancellationToken ct) =>
+{
+    var result = await replayer.ReplayAsync(key, ct);
+    return result.Error is null ? Results.Ok(result) : Results.Conflict(result); // 409: stopped at a message that still fails
+});
+
+app.MapPost("/admin/dead-letters/messages/{messageId:guid}/skip", async (Guid messageId, DeadLetterReplayer replayer, CancellationToken ct) =>
+    await replayer.SkipAsync(messageId, ct) ? Results.NoContent() : Results.NotFound());
 
 app.Run();
 
