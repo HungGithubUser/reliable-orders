@@ -68,12 +68,10 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
 
         if (batch.Count == 0) return 0;
 
-        // Publish in order and stop at the first failure: nothing after a failed message is marked,
-        // so per-order ordering survives a broker outage.
-        foreach (var message in batch)
-        {
-            await publisher.PublishAsync(message, ct);
-        }
+        // Publish in order; if any message fails, this throws and the whole batch stays unpublished
+        // (the transaction rolls back), so per-order ordering survives a broker outage.
+        // Messages that did reach Kafka are published again later: consumers deduplicate them.
+        await publisher.PublishManyAsync(batch, ct);
 
         await using (var mark = new NpgsqlCommand("update outbox set published_at = now() where id = any($1)", conn, tx))
         {

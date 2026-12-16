@@ -10,6 +10,21 @@ public sealed class KafkaOptions
     public string Topic { get; set; } = "orders";
     public string ConsumerGroup { get; set; } = "order-summaries";
     public int Partitions { get; set; } = 3;
+
+    /// <summary>
+    /// false: the relay waits for each delivery report before producing the next message (one broker round trip per message).
+    /// true: the relay hands the whole batch to the producer and then waits for all delivery reports, so librdkafka
+    /// can pack many messages into one request. See KafkaPublisher.PublishManyAsync for what that costs.
+    /// </summary>
+    public bool PipelinedPublish { get; set; } = false;
+
+    /// <summary>
+    /// librdkafka linger.ms: how long the producer waits to fill a batch before sending (librdkafka default: 5).
+    /// null = 0 for the sequential relay, which awaits every message and so has nothing to batch: with the default
+    /// 5 ms it paid 5 ms per message (measured ~170 msg/s vs ~4,000 msg/s, see RelayThroughputBenchmark);
+    /// null = librdkafka default when pipelined.
+    /// </summary>
+    public double? LingerMs { get; set; }
 }
 
 public sealed record OutboxMessage(Guid Id, Guid StreamId, string Type, string Payload);
@@ -17,6 +32,15 @@ public sealed record OutboxMessage(Guid Id, Guid StreamId, string Type, string P
 public interface IMessagePublisher
 {
     Task PublishAsync(OutboxMessage message, CancellationToken ct);
+
+    /// <summary>Publishes the batch in order and returns only when every message is confirmed; throws otherwise.</summary>
+    async Task PublishManyAsync(IReadOnlyList<OutboxMessage> batch, CancellationToken ct)
+    {
+        foreach (var message in batch)
+        {
+            await PublishAsync(message, ct);
+        }
+    }
 }
 
 public static class MessageHeaders
@@ -30,34 +54,88 @@ public static class MessageHeaders
 
 public sealed class KafkaPublisher : IMessagePublisher, IDisposable
 {
-    private readonly IProducer<string, string> _producer;
-    private readonly string _topic;
+    private readonly KafkaOptions _options;
+    private IProducer<string, string> _producer;
 
     public KafkaPublisher(KafkaOptions options)
     {
-        _topic = options.Topic;
-        _producer = new ProducerBuilder<string, string>(new ProducerConfig
+        _options = options;
+        _producer = Build(options);
+    }
+
+    private static IProducer<string, string> Build(KafkaOptions options) =>
+        new ProducerBuilder<string, string>(new ProducerConfig
         {
             BootstrapServers = options.BootstrapServers,
             Acks = Acks.All,            // wait for all in-sync replicas
             EnableIdempotence = true,   // broker drops producer retries, and keeps per-partition order
             MessageTimeoutMs = 30_000,  // give up on a hanging broker after 30 s instead of the default 5 minutes;
                                         // the relay's transaction stays open while it waits
+            // Pipelined only: with many messages in flight, a failed request could leave a gap (N fails, N+1 of the
+            // same order is delivered). This makes librdkafka raise a fatal error instead. It is experimental, and
+            // it does NOT cover messages that fail on message.timeout.ms; see PublishManyAsync for that window.
+            EnableGaplessGuarantee = options.PipelinedPublish ? true : null,
+            LingerMs = options.LingerMs ?? (options.PipelinedPublish ? null : 0),
         }).Build();
+
+    private static Message<string, string> ToKafka(OutboxMessage m) => new()
+    {
+        Key = m.StreamId.ToString(), // same order -> same partition -> ordered
+        Value = m.Payload,
+        Headers = new Confluent.Kafka.Headers
+        {
+            { MessageHeaders.MessageId, Encoding.UTF8.GetBytes(m.Id.ToString()) },
+            { MessageHeaders.Type, Encoding.UTF8.GetBytes(m.Type) },
+        },
+    };
+
+    public async Task PublishAsync(OutboxMessage m, CancellationToken ct) =>
+        await Guard(() => _producer.ProduceAsync(_options.Topic, ToKafka(m), ct));
+
+    /// <summary>
+    /// Pipelined mode trades a small ordering window for throughput. If the broker is unreachable for longer than
+    /// message.timeout.ms, message N of an order can time out while N+1, queued a moment later, still gets through
+    /// once the broker is back. The batch then fails and N is published again, after N+1. Only turn this on when the
+    /// consumers can handle that (e.g. they check per-order versions), or the timeout is longer than any outage.
+    /// </summary>
+    public async Task PublishManyAsync(IReadOnlyList<OutboxMessage> batch, CancellationToken ct)
+    {
+        if (!_options.PipelinedPublish)
+        {
+            foreach (var m in batch) await PublishAsync(m, ct);
+            return;
+        }
+
+        await Guard(async () =>
+        {
+            // ProduceAsync only queues the message; librdkafka batches queued messages per partition.
+            // Idempotence keeps them in order per partition even with several requests in flight.
+            var deliveries = new Task[batch.Count];
+            for (var i = 0; i < batch.Count; i++)
+            {
+                deliveries[i] = _producer.ProduceAsync(_options.Topic, ToKafka(batch[i]), ct);
+            }
+
+            try { await Task.WhenAll(deliveries); }
+            catch { /* rethrown below, in batch order */ }
+            foreach (var delivery in deliveries) await delivery; // first failure wins; the relay then marks nothing
+        });
     }
 
-    public async Task PublishAsync(OutboxMessage m, CancellationToken ct)
+    // After a fatal error (e.g. the gapless guarantee tripped) the producer cannot be used again: build a new one.
+    private async Task Guard(Func<Task> produce)
     {
-        await _producer.ProduceAsync(_topic, new Message<string, string>
+        try
         {
-            Key = m.StreamId.ToString(), // same order -> same partition -> ordered
-            Value = m.Payload,
-            Headers = new Confluent.Kafka.Headers
-            {
-                { MessageHeaders.MessageId, Encoding.UTF8.GetBytes(m.Id.ToString()) },
-                { MessageHeaders.Type, Encoding.UTF8.GetBytes(m.Type) },
-            },
-        }, ct);
+            await produce();
+        }
+        catch (ProduceException<string, string> ex) when (ex.Error.IsFatal)
+        {
+            var broken = _producer;
+            _producer = Build(_options);
+            broken.Dispose();
+            throw;
+        }
     }
 
     public void Dispose()
