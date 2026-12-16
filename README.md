@@ -45,6 +45,17 @@ curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment 
 curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
 ```
 
+## Relay latency: polling vs LISTEN/NOTIFY, measured
+
+A trigger on `outbox` sends `NOTIFY outbox` (delivered only on commit), and the relay `LISTEN`s while idle, with a 5 s fallback poll ([`OutboxRelay`](src/Orders.Api/Messaging/OutboxRelay.cs), [`RelayLatencyTests`](tests/Orders.Tests/RelayLatencyTests.cs), benchmark opt-in with `ORDERS_BENCH=1`). Same machine as above, three runs of 50 rows each:
+
+| Relay waits by | Commit-to-publish latency |
+|---|---|
+| Polling every 200 ms (`Outbox:ListenForNotifications=false`) | median 99–114 ms, p95 192–201 ms |
+| LISTEN/NOTIFY (default) | median 0.6–0.7 ms, p95 1.0–1.3 ms |
+
+The cost is on the writers: PostgreSQL serializes the commits of all transactions that sent a notification (a lock held until after commit, see `PreCommit_Notify` in `async.c`). With 8,000 single-row transactions it made no difference for 1 writer, the 8-writer runs were too noisy to call, and with 32 concurrent writers throughput dropped from 36,000–43,000 to 16,800–18,500 commits a second. If your write path is that concurrent, drop the trigger and poll, or read the WAL.
+
 ## Sequence ids are not commit order
 
 [`CommitOrderTests`](tests/Orders.Tests/CommitOrderTests.cs) show on real PostgreSQL why the relay asks for `published_at is null` instead of "id greater than the last one published": a transaction that took a lower id but commits later is skipped forever by a watermark reader. They also cover the safe watermark (`(xid8, id)` below `pg_snapshot_xmin`), the xmin filter alone failing, and why one order's events cannot commit out of order here (the unique `(stream_id, version)` makes the second writer wait and fail). Write-up: [The outbox relay that silently skips messages](https://hunggithubuser.github.io/reliable-backend/blog/outbox-commit-order-postgresql.html).
