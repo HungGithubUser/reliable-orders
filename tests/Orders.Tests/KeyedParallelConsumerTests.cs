@@ -78,7 +78,7 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
     {
         const int keys = 150, perKey = 10;
         var topic = await CreateTopicAsync(partitions: 3);
-        await ProduceAsync(topic, keys, perKey);
+        await ProduceAsync(topic, keys, fromSeq: 0, toSeq: 6);   // 900 messages now, 600 once B has joined
         var group = $"g-{Guid.NewGuid():N}";
 
         var log = new ConcurrentQueue<(string Key, int Seq, string Instance)>();
@@ -95,7 +95,11 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         using var cts = new CancellationTokenSource();
         var a = new KeyedParallelConsumer(Config(group), topic, Handle("A"), maxInFlight: 4).RunAsync(cts.Token); // ~200 msg/s: the work lasts several seconds
         await WaitUntilAsync(() => log.Count >= 300);
-        var b = new KeyedParallelConsumer(Config(group), topic, Handle("B"), maxInFlight: 4).RunAsync(cts.Token); // triggers a rebalance
+        var bAssigned = new TaskCompletionSource();
+        var b = new KeyedParallelConsumer(Config(group), topic, Handle("B"), maxInFlight: 4,
+            onAssigned: parts => { if (parts.Count > 0) bAssigned.TrySetResult(); }).RunAsync(cts.Token); // triggers a rebalance
+        await bAssigned.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        await ProduceAsync(topic, keys, fromSeq: 6, toSeq: perKey); // B owns partitions now, so it must get work however slow the join was
         await WaitUntilAsync(() => log.Select(e => (e.Key, e.Seq)).Distinct().Count() == keys * perKey, TimeSpan.FromSeconds(90));
         await cts.CancelAsync();
         await Task.WhenAll(a, b);
@@ -160,10 +164,12 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
     }
 
     /// <summary>Message i of key k has value i; keys are interleaved, as many orders are in one partition.</summary>
-    private async Task ProduceAsync(string topic, int keys, int perKey)
+    private Task ProduceAsync(string topic, int keys, int perKey) => ProduceAsync(topic, keys, 0, perKey);
+
+    private async Task ProduceAsync(string topic, int keys, int fromSeq, int toSeq)
     {
         using var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = infra.KafkaBootstrapServers, EnableIdempotence = true }).Build();
-        for (var seq = 0; seq < perKey; seq++)
+        for (var seq = fromSeq; seq < toSeq; seq++)
             for (var k = 0; k < keys; k++)
                 producer.Produce(topic, new Message<string, string> { Key = $"order-{k}", Value = seq.ToString() });
         producer.Flush(TimeSpan.FromSeconds(30));
