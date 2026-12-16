@@ -51,10 +51,25 @@ dotnet test        # starts real PostgreSQL and Kafka with Testcontainers
 
 The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker (`PauseAsync`), messages published twice, a payload that cannot be parsed, and a message without headers. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
 
+## Relay throughput, measured
+
+`RelayThroughputBenchmark` drains a backlog of 10,000 outbox rows (2,000 orders x 5 events) into a real single-broker Kafka (`acks=all`, idempotent producer). Opt-in: `ORDERS_BENCH=1 dotnet test -c Release --filter RelayThroughputBenchmark`. Two runs each, on a 16-core Windows machine (WSL 2) with Kafka and PostgreSQL in local Docker containers, so the network round trip is well under a millisecond:
+
+| Relay mode | linger.ms | Throughput |
+|---|---|---|
+| Sequential (await every message) | 5 (librdkafka default) | 169-176 msg/s |
+| Sequential | 0 | 3,700-4,500 msg/s |
+| Pipelined, batch 100 | 5 | 12,200-13,100 msg/s |
+| Pipelined, batch 500 | 5 | 41,200-46,100 msg/s |
+
+- An awaited `ProduceAsync` waits out `linger.ms` every time, so a sequential relay with the default pays 5 ms per message. The relay now uses `linger.ms=0` when it is sequential (the default): about 20x faster, with no change to ordering.
+- Pipelining (`Kafka:PipelinedPublish=true`) queues the whole batch and then awaits every delivery report. It is 3-10x faster again, and `PipelinedRelayOrderingTests` checks that per-order order holds on a real broker. The cost: if the broker is unreachable for longer than `message.timeout.ms`, message N of an order can time out while N+1 still gets through, and N is then re-published after N+1. librdkafka's `enable.gapless.guarantee` (turned on in this mode) does not cover timeouts. Use it only when consumers tolerate that, for example by checking per-order versions.
+- On a real network the sequential numbers drop with the round trip (1 ms RTT caps it near 1,000 msg/s); pipelining is far less sensitive to it.
+
 ## Trade-offs worth knowing
 
 - **At-least-once, not exactly-once.** The outbox guarantees a message is sent at least once; idempotent consumers make the duplicates harmless. That is cheaper and more portable than distributed transactions.
-- **Ordering with several relay instances.** `SKIP LOCKED` lets relays share the work, but two relays could publish events of the same order in parallel. Run one relay, or partition the outbox by stream, when strict per-entity order matters.
+- **One relay publishes at a time.** Every replica runs a relay, but a transaction-scoped advisory lock lets only one publish at a time, so two replicas cannot interleave one order's events (`RelayConcurrencyTests`). Throughput is therefore one relay's throughput; partition the outbox by stream if you outgrow it.
 - **Outbox cleanup.** Published rows stay for auditing here; in production, delete or archive them on a schedule.
 - **Read-your-writes.** The read model lags slightly behind commands. Clients that need their own write immediately can read the event stream or wait for the projection.
 
