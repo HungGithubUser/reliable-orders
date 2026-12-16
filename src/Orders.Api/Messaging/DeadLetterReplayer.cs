@@ -1,0 +1,70 @@
+using Npgsql;
+using Orders.Api.ReadModel;
+
+namespace Orders.Api.Messaging;
+
+public sealed record ParkedMessage(Guid MessageId, long Seq, string Type, string Payload, string Error, DateTimeOffset FailedAt);
+
+public sealed record ReplayResult(int Replayed, Guid? StoppedAt, string? Error);
+
+/// <summary>
+/// Day-2 tooling for parked messages. After the cause is fixed (a deploy, a data fix), an operator replays one order's
+/// parked messages: they are applied in the order they arrived, and replay stops at the first one that still fails,
+/// so the order is never applied out of order. A message that should never be applied (a malformed one, say) is skipped.
+/// Replaying is safe to repeat: the projector ignores messages it already applied.
+/// </summary>
+public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjector projector)
+{
+    public async Task<IReadOnlyList<ParkedMessage>> ListOpenAsync(string key, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("""
+            select message_id, parked_seq, type, payload, error, failed_at
+            from dead_letters where entity_key = $1 and resolved_at is null
+            order by parked_seq
+            """);
+        cmd.Parameters.Add(new NpgsqlParameter { Value = key });
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        var list = new List<ParkedMessage>();
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new ParkedMessage(r.GetGuid(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetFieldValue<DateTimeOffset>(5)));
+        }
+        return list;
+    }
+
+    public async Task<ReplayResult> ReplayAsync(string key, CancellationToken ct)
+    {
+        var replayed = 0;
+        while (true) // re-read each time: the consumer may park more messages for this key while we replay
+        {
+            var next = (await ListOpenAsync(key, ct)).FirstOrDefault();
+            if (next is null) return new ReplayResult(replayed, null, null);
+
+            try
+            {
+                await projector.HandleAsync(next.MessageId, next.Type, next.Payload, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                await ExecuteAsync("update dead_letters set error = $2, failed_at = now() where message_id = $1", ct, next.MessageId, $"Replay failed: {ex.Message}");
+                return new ReplayResult(replayed, next.MessageId, ex.Message);
+            }
+
+            // Not atomic with the projection on purpose: if we crash here, the next replay applies it again, and the
+            // projector's processed_messages check turns that into a no-op.
+            await ExecuteAsync("update dead_letters set resolved_at = now(), resolution = 'replayed' where message_id = $1", ct, next.MessageId);
+            replayed++;
+        }
+    }
+
+    /// <returns>false if there was no open parked message with this id.</returns>
+    public async Task<bool> SkipAsync(Guid messageId, CancellationToken ct) =>
+        await ExecuteAsync("update dead_letters set resolved_at = now(), resolution = 'skipped' where message_id = $1 and resolved_at is null", ct, messageId) == 1;
+
+    private async Task<int> ExecuteAsync(string sql, CancellationToken ct, params object[] args)
+    {
+        await using var cmd = db.CreateCommand(sql);
+        foreach (var arg in args) cmd.Parameters.Add(new NpgsqlParameter { Value = arg });
+        return await cmd.ExecuteNonQueryAsync(ct);
+    }
+}

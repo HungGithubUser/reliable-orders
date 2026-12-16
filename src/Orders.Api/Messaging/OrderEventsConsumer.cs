@@ -73,7 +73,17 @@ public sealed class OrderEventsConsumer(
         if (!TryReadHeaders(message.Headers, out var messageId, out var type, out var problem))
         {
             log.LogError("Dead-lettering message at {Position}: {Problem}", result.TopicPartitionOffset, problem);
-            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), type ?? "unknown", message.Value ?? "", problem, ct);
+            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), message.Key, type ?? "unknown", message.Value ?? "", problem, ct);
+            return;
+        }
+
+        // Per-entity parking: if an earlier message of this order is dead-lettered and not resolved yet, applying this
+        // one now would apply the order's events out of order (OrderPaid without OrderPlaced). Park it behind the
+        // failed one; other orders on the partition keep flowing. DeadLetterReplayer applies them in order later.
+        if (message.Key is { } key && await HasOpenDeadLettersAsync(key, ct))
+        {
+            log.LogWarning("Parking {MessageId}: an earlier message of {Key} is dead-lettered", messageId, key);
+            await DeadLetterAsync(messageId, key, type, message.Value, $"Parked behind an earlier dead-lettered message of {key}", ct);
             return;
         }
 
@@ -108,7 +118,7 @@ public sealed class OrderEventsConsumer(
 
                 // A poison message must not block the partition forever: park it and move on.
                 log.LogError(ex, "Dead-lettering {MessageId} after {Attempts} attempts", messageId, attempts);
-                await DeadLetterAsync(messageId, type, message.Value, ex.Message, ct);
+                await DeadLetterAsync(messageId, message.Key, type, message.Value, ex.Message, ct);
                 return;
             }
         }
@@ -149,14 +159,22 @@ public sealed class OrderEventsConsumer(
     private static Guid IdFromPosition(TopicPartitionOffset position) =>
         new(MD5.HashData(Encoding.UTF8.GetBytes($"{position.Topic}/{position.Partition.Value}/{position.Offset.Value}")));
 
-    private async Task DeadLetterAsync(Guid messageId, string type, string payload, string error, CancellationToken ct)
+    private async Task<bool> HasOpenDeadLettersAsync(string key, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("select exists (select 1 from dead_letters where entity_key = $1 and resolved_at is null)");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = key });
+        return (bool)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    private async Task DeadLetterAsync(Guid messageId, string? key, string type, string payload, string error, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand(
-            "insert into dead_letters (message_id, type, payload, error) values ($1, $2, $3, $4) on conflict do nothing");
+            "insert into dead_letters (message_id, type, payload, error, entity_key) values ($1, $2, $3, $4, $5) on conflict do nothing");
         cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
         cmd.Parameters.Add(new NpgsqlParameter { Value = type });
         cmd.Parameters.Add(new NpgsqlParameter { Value = payload });
         cmd.Parameters.Add(new NpgsqlParameter { Value = error });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = (object?)key ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync(ct);
     }
 }
