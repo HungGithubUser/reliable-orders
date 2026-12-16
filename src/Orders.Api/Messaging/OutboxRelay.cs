@@ -7,29 +7,96 @@ namespace Orders.Api.Messaging;
 /// if the process dies after publishing but before marking the rows, they are published again.
 /// That is why every consumer must be idempotent (see OrderSummaryProjector).
 /// </summary>
-public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher, ILogger<OutboxRelay> log) : BackgroundService
+public sealed class OutboxRelayOptions
 {
+    /// <summary>LISTEN for the outbox trigger's NOTIFY while idle, so new rows are published within milliseconds.</summary>
+    public bool ListenForNotifications { get; set; } = true;
+
+    /// <summary>How long to wait when idle. With notifications this is only the fallback (a lost notification, a
+    /// reconnect); without them it is the polling interval, and so the typical latency.</summary>
+    public TimeSpan? IdleWait { get; set; }
+}
+
+public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher, ILogger<OutboxRelay> log, OutboxRelayOptions? options = null) : BackgroundService
+{
+    private readonly OutboxRelayOptions _options = options ?? new OutboxRelayOptions();
+    private NpgsqlConnection? _listener;
+
     public const int BatchSize = 100;
     private const long RelayLockKey = 0x6F7574626F78; // "outbox"
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        var idle = _options.IdleWait ?? (_options.ListenForNotifications ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(200));
         var delay = TimeSpan.FromMilliseconds(200);
-        while (!ct.IsCancellationRequested)
+        try
         {
-            try
+            if (_options.ListenForNotifications) await ListenAsync(ct); // before the first poll, so no commit falls in between
+            while (!ct.IsCancellationRequested)
             {
-                var published = await PublishBatchAsync(BatchSize, ct);
-                delay = TimeSpan.FromMilliseconds(200);
-                if (published > 0) continue; // drain quickly while there is a backlog
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                log.LogWarning(ex, "Outbox relay failed, retrying in {Delay}", delay);
-                delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 10_000)); // back off while the broker is down
-            }
+                try
+                {
+                    var published = await PublishBatchAsync(BatchSize, ct);
+                    delay = TimeSpan.FromMilliseconds(200);
+                    if (published > 0) continue; // drain quickly while there is a backlog
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    log.LogWarning(ex, "Outbox relay failed, retrying in {Delay}", delay);
+                    await Task.Delay(delay, ct); // back off while the broker is down; notifications must not cut this short
+                    delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 10_000));
+                    continue;
+                }
 
-            await Task.Delay(delay, ct);
+                await WaitForWorkAsync(idle, ct);
+            }
+        }
+        finally
+        {
+            if (_listener is not null) await _listener.DisposeAsync();
+        }
+    }
+
+    private async Task ListenAsync(CancellationToken ct)
+    {
+        try
+        {
+            _listener = await db.OpenConnectionAsync(ct);
+            await using var listen = new NpgsqlCommand("listen outbox", _listener);
+            await listen.ExecuteNonQueryAsync(ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Could not LISTEN for outbox notifications; polling until the next attempt");
+            if (_listener is not null) await _listener.DisposeAsync();
+            _listener = null;
+        }
+    }
+
+    /// <summary>Returns when a notification arrives or the idle wait is over, whichever is first. Notifications that
+    /// arrived while a batch was being published are already queued on the connection, so none is missed.</summary>
+    private async Task WaitForWorkAsync(TimeSpan idle, CancellationToken ct)
+    {
+        if (!_options.ListenForNotifications)
+        {
+            await Task.Delay(idle, ct);
+            return;
+        }
+        if (_listener is null) await ListenAsync(ct); // reconnect after a dropped connection
+        if (_listener is null)
+        {
+            await Task.Delay(idle, ct);
+            return;
+        }
+        try
+        {
+            await _listener.WaitAsync(idle, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Outbox notification connection lost; reconnecting");
+            await _listener.DisposeAsync();
+            _listener = null;
         }
     }
 
