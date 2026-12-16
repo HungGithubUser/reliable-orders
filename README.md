@@ -70,7 +70,7 @@ The suite covers the pure decisions, concurrency conflicts, outbox atomicity, th
 
 - **At-least-once, not exactly-once.** The outbox guarantees a message is sent at least once; idempotent consumers make the duplicates harmless. That is cheaper and more portable than distributed transactions.
 - **One relay publishes at a time.** Every replica runs a relay, but a transaction-scoped advisory lock lets only one publish at a time, so two replicas cannot interleave one order's events (`RelayConcurrencyTests`). Throughput is therefore one relay's throughput; partition the outbox by stream if you outgrow it.
-- **Outbox cleanup.** Published rows stay for auditing here; in production, delete or archive them on a schedule.
+- **Outbox cleanup.** [`OutboxCleanup`](src/Orders.Api/Messaging/OutboxCleanup.cs) deletes rows published more than 7 days ago, 1,000 at a time, every 10 minutes. Unpublished rows are never deleted, however old: they are a reason to alert, not garbage.
 - **Read-your-writes.** The read model lags slightly behind commands. Clients that need their own write immediately can read the event stream or wait for the projection.
 
 ## About
