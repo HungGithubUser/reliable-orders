@@ -51,7 +51,7 @@ curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
 
 - 1,000 messages over 100 keys in **one** partition, 5 ms handler: 7.8 s with one message at a time, 0.31 s with 64 in flight (about 25x), every key still in order and never two messages of one key at once.
 - A handler that hangs on offset 10 while 11..99 finish: the committed offset stays at 10; the next instance processes 10 and re-delivers 11..99 (duplicates, never loss).
-- A second instance joins mid-work (A handled 530, B 970): no key ran on both at once, every key stayed in order, nothing was lost.
+- A second instance joins mid-work (the last 600 messages are produced only once it owns partitions; it handled 212 to 764 of 1,500 over three runs): no key ran on both at once, every key stayed in order, nothing was lost.
 
 ## Operating parked messages
 
