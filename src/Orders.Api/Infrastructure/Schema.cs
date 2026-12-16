@@ -39,6 +39,13 @@ public sealed class Schema(NpgsqlDataSource db)
             error      text not null,
             failed_at  timestamptz not null default now()
         );
+        -- Per-entity parking: once one message of an order is dead-lettered, the order's later messages are parked
+        -- behind it (in arrival order) instead of being applied out of order. Other orders keep flowing.
+        alter table dead_letters add column if not exists entity_key  text;        -- the Kafka key (order id)
+        alter table dead_letters add column if not exists parked_seq  bigint generated always as identity;
+        alter table dead_letters add column if not exists resolved_at timestamptz; -- set when replayed or skipped
+        alter table dead_letters add column if not exists resolution  text;        -- 'replayed' | 'skipped'
+        create index if not exists dead_letters_open_by_key on dead_letters (entity_key, parked_seq) where resolved_at is null;
 
         create table if not exists order_summaries (
             order_id    uuid primary key,
