@@ -41,6 +41,21 @@ public class OutboxCleanupTests(Infrastructure infra)
         Assert.Equal(0, await infra.CountAsync("select count(*) from outbox where published_at < $1", cutoff));
     }
 
+    [Fact]
+    public async Task Cleanup_deletes_processed_ids_older_than_their_retention_and_keeps_recent_ones()
+    {
+        var old = Guid.NewGuid();
+        var recent = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        await infra.ExecuteAsync("insert into processed_messages (consumer, message_id, processed_at) values ('cleanup-test', $1, $2), ('cleanup-test', $3, $4)",
+            old, now.AddDays(-20), recent, now.AddDays(-3)); // 3 days: Kafka may still redeliver it, the id must stay
+
+        await new OutboxCleanup(infra.Db, NullLogger<OutboxCleanup>.Instance).DeleteProcessedBeforeAsync(now - OutboxCleanup.ProcessedRetention, default);
+
+        Assert.Equal(0, await infra.CountAsync("select count(*) from processed_messages where message_id = $1", old));
+        Assert.Equal(1, await infra.CountAsync("select count(*) from processed_messages where message_id = $1", recent));
+    }
+
     private Task Insert(Guid id, DateTimeOffset created, DateTimeOffset? published) =>
         infra.ExecuteAsync("insert into outbox (id, stream_id, type, payload, created_at, published_at) values ($1, $2, 'OrderNoted', '{}'::jsonb, $3, $4)",
             id, Guid.NewGuid(), created, published is null ? DBNull.Value : published.Value);
