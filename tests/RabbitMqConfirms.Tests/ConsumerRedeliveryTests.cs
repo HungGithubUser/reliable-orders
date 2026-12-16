@@ -7,7 +7,8 @@ using Xunit.Abstractions;
 namespace RabbitMqConfirms.Tests;
 
 // What a consumer crash does to the messages it was holding, with manual acks and with autoAck (RabbitMQ.Client 7, real broker).
-// The "crash" is closing the channel without acknowledging, which is what the broker sees when a process dies.
+// The "crash" closes the consumer's own connection without acknowledging. A killed process drops the TCP connection instead;
+// the broker requeues the same way once it notices (heartbeat timeout or TCP error), only later.
 public sealed class ConsumerRedeliveryTests(ITestOutputHelper output) : IAsyncLifetime
 {
     const int Messages = 10;
@@ -31,8 +32,9 @@ public sealed class ConsumerRedeliveryTests(ITestOutputHelper output) : IAsyncLi
     {
         var queue = await QueueWithMessagesAsync();
 
-        // First consumer: prefetch 5, acks two messages after "processing" them, then dies holding the rest.
-        var crashed = await _connection.CreateChannelAsync();
+        // First consumer: prefetch 5, acks the first two deliveries, then stops acking and dies holding the rest.
+        var crashedConnection = await NewConnectionAsync();
+        var crashed = await crashedConnection.CreateChannelAsync();
         await crashed.BasicQosAsync(0, prefetchCount: 5, global: false);
         var delivered = new ConcurrentQueue<int>();
         var acked = 0;
@@ -46,14 +48,15 @@ public sealed class ConsumerRedeliveryTests(ITestOutputHelper output) : IAsyncLi
         await crashed.BasicConsumeAsync(queue, autoAck: false, consumer);
         await WaitUntilAsync(() => delivered.Count == 7);  // 2 acked + 5 held: prefetch keeps 5 unacked in flight
         await Task.Delay(500);
-        var heldAtCrash = delivered.Count - 2;
-        await crashed.CloseAsync();                        // the process dies
+        var held = delivered.Skip(2).OrderBy(i => i).ToArray();
+        var heldAtCrash = held.Length;
+        await crashedConnection.CloseAsync();              // the process dies: its connection goes away
 
         var second = await DrainAsync(queue);
         output.WriteLine($"manual ack: first consumer got {delivered.Count}, acked 2, held {heldAtCrash}; after the crash: {second.Count} delivered, {second.Count(m => m.Redelivered)} flagged Redelivered");
         Assert.Equal(5, heldAtCrash);                                 // never more than the prefetch
         Assert.Equal(Messages - 2, second.Count);                     // nothing lost: everything not acked comes back
-        Assert.Equal(heldAtCrash, second.Count(m => m.Redelivered));  // and the ones it was holding say so
+        Assert.Equal(held, second.Where(m => m.Redelivered).Select(Id).OrderBy(i => i).ToArray()); // exactly the held ones are flagged
     }
 
     [Fact]
@@ -61,20 +64,20 @@ public sealed class ConsumerRedeliveryTests(ITestOutputHelper output) : IAsyncLi
     {
         var queue = await QueueWithMessagesAsync();
 
-        var crashed = await _connection.CreateChannelAsync();
+        var crashedConnection = await NewConnectionAsync();
+        var crashed = await crashedConnection.CreateChannelAsync();
         await crashed.BasicQosAsync(0, prefetchCount: 5, global: false); // ignored with autoAck
         var delivered = new ConcurrentQueue<int>();
         var consumer = new AsyncEventingBasicConsumer(crashed);
         consumer.ReceivedAsync += (_, ea) => { delivered.Enqueue(Id(ea)); return Task.CompletedTask; };
         await crashed.BasicConsumeAsync(queue, autoAck: true, consumer);
         await WaitUntilAsync(() => delivered.Count == Messages);
-        const int processed = 2;                           // the handler had finished two when the process died
-        await crashed.CloseAsync();
+        await crashedConnection.CloseAsync();             // the process dies with all 10 in its memory
 
         var second = await DrainAsync(queue);
-        output.WriteLine($"autoAck: first consumer got {delivered.Count} (prefetch ignored), processed {processed}; after the crash: {second.Count} delivered, {delivered.Count - processed} lost");
+        output.WriteLine($"autoAck: first consumer got {delivered.Count} despite prefetch 5; after the crash: {second.Count} delivered, the queue kept none of the {delivered.Count}");
         Assert.Equal(Messages, delivered.Count);           // the broker pushed everything at once
-        Assert.Empty(second);                              // and considers all of it delivered: 8 unprocessed messages are gone
+        Assert.Empty(second);                              // and considers all of it delivered: nothing comes back
     }
 
     async Task<List<BasicDeliverEventArgs>> DrainAsync(string queue)
@@ -106,6 +109,9 @@ public sealed class ConsumerRedeliveryTests(ITestOutputHelper output) : IAsyncLi
             await channel.BasicPublishAsync("", queue, mandatory: false, new BasicProperties { Persistent = true, MessageId = i.ToString() }, new byte[] { 1 });
         return queue;
     }
+
+    async Task<IConnection> NewConnectionAsync() =>
+        await new ConnectionFactory { Uri = new Uri(_rabbit.GetConnectionString()) }.CreateConnectionAsync();
 
     static int Id(BasicDeliverEventArgs ea) => int.Parse(ea.BasicProperties.MessageId!);
 
