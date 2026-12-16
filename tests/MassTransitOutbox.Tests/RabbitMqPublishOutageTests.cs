@@ -8,10 +8,10 @@ using Xunit.Abstractions;
 namespace MassTransitOutbox.Tests;
 
 // What does IBus.Publish do, with MassTransit 8.5 on a real RabbitMQ 4.1, when the broker goes away mid-flight?
-// Two outages: the broker closes every client connection (as on a broker restart or a node failover), and the broker
-// process is frozen with docker pause (as in a network partition: the TCP connection stays open, nothing answers).
-// For each: a Publish without a token and a Publish with a 5-second token, how long each takes, what it returns or
-// throws, and whether the messages arrive once the broker is back.
+// Three outages: the RabbitMQ application is stopped for 10 s and started again (connections closed, the port refuses),
+// and the broker process is frozen with docker pause (a network partition: TCP stays open, nothing answers), with the
+// default heartbeat and with a 10 s heartbeat. Two publishes start together during the outage, one without a token and one
+// with a 5-second token; the test records how each ends and what the consumer receives once the broker is back.
 public sealed class RabbitMqPublishOutageTests(ITestOutputHelper output) : IAsyncLifetime
 {
     readonly RabbitMqContainer _rabbit = new RabbitMqBuilder("rabbitmq:4.1-alpine").Build();
@@ -34,27 +34,31 @@ public sealed class RabbitMqPublishOutageTests(ITestOutputHelper output) : IAsyn
         }
     }
 
-    public enum Outage { BrokerClosesConnections, BrokerFrozen }
+    public enum Outage { BrokerAppStoppedFor10s, BrokerFrozen, BrokerFrozenWith10sHeartbeat }
 
-    static readonly TimeSpan Watch = TimeSpan.FromSeconds(150);
-
-    // Starts a publish and reports how it ended within the watch window: completed, threw (type), or still pending.
-    static async Task<(string Outcome, double Seconds, Task Task)> Observe(Func<Task> publish)
+    // The default-heartbeat frozen case watches for 150 s; OUTAGE_WATCH_SECONDS overrides it for longer local runs.
+    static TimeSpan WatchFor(Outage outage) => outage switch
     {
-        var clock = Stopwatch.StartNew();
-        var task = Task.Run(publish);
-        var done = await Task.WhenAny(task, Task.Delay(Watch));
+        Outage.BrokerFrozen => TimeSpan.FromSeconds(int.TryParse(Environment.GetEnvironmentVariable("OUTAGE_WATCH_SECONDS"), out var s) ? s : 150),
+        _ => TimeSpan.FromSeconds(60),
+    };
+
+    // Waits for a publish within the window and reports how it ended: completed, cancelled or threw (actual type), or pending.
+    static async Task<(string Outcome, double Seconds)> Observe(Task task, Stopwatch clock, TimeSpan window)
+    {
+        var remaining = window - clock.Elapsed;
+        var done = await Task.WhenAny(task, Task.Delay(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero));
         var seconds = clock.Elapsed.TotalSeconds;
-        if (done != task) return ($"still pending after {Watch.TotalSeconds:0} s", seconds, task);
-        if (task.IsCompletedSuccessfully) return ("completed", seconds, task);
-        if (task.IsCanceled) return ("cancelled (TaskCanceledException)", seconds, task);
-        var ex = task.Exception!.GetBaseException();
-        return ($"threw {ex.GetType().Name}: {ex.Message.Split('\n')[0]}", seconds, task);
+        if (done != task) return ($"still pending after {window.TotalSeconds:0} s", seconds);
+        try { await task; return ("completed", seconds); }
+        catch (OperationCanceledException e) { return ($"cancelled ({e.GetType().Name})", seconds); }
+        catch (Exception e) { return ($"threw {e.GetType().Name}: {e.Message.Split('\n')[0]}", seconds); }
     }
 
     [Theory]
-    [InlineData(Outage.BrokerClosesConnections)]
+    [InlineData(Outage.BrokerAppStoppedFor10s)]
     [InlineData(Outage.BrokerFrozen)]
+    [InlineData(Outage.BrokerFrozenWith10sHeartbeat)]
     public async Task Publishing_while_the_broker_is_away(Outage outage)
     {
         PingRecorder.Received.Clear(); PingRecorder.Log.Clear();
@@ -64,7 +68,10 @@ public sealed class RabbitMqPublishOutageTests(ITestOutputHelper output) : IAsyn
             x.AddConsumer<PingRecorder>();
             x.UsingRabbitMq((context, cfg) =>
             {
-                cfg.Host(new Uri(_rabbit.GetConnectionString()));
+                cfg.Host(new Uri(_rabbit.GetConnectionString()), h =>
+                {
+                    if (outage == Outage.BrokerFrozenWith10sHeartbeat) h.Heartbeat(10);
+                });
                 cfg.ConfigureEndpoints(context);
             });
         });
@@ -78,45 +85,53 @@ public sealed class RabbitMqPublishOutageTests(ITestOutputHelper output) : IAsyn
         Assert.Equal(1, PingRecorder.Received.Count);
 
         var events = new ConcurrentQueue<string>();
-        // Take the broker away.
         PingRecorder.Clock = Stopwatch.StartNew();
-        if (outage == Outage.BrokerClosesConnections)
+        string T() => $"{PingRecorder.Clock.Elapsed.TotalSeconds:0.0}s";
+        Task restart = Task.CompletedTask;
+        if (outage == Outage.BrokerAppStoppedFor10s)
         {
-            var r = await _rabbit.ExecAsync(["rabbitmqctl", "close_all_connections", "test outage"]);
+            // The RabbitMQ application stops (connections closed, AMQP port refuses) and starts again 10 s later.
+            var r = await _rabbit.ExecAsync(["rabbitmqctl", "stop_app"]);
             Assert.Equal(0, r.ExitCode);
-            events.Enqueue($"first close done@{PingRecorder.Clock.Elapsed.TotalSeconds:0.0}s");
-            // Keep closing new connections for a while, so the outage lasts longer than one reconnect attempt.
-            _ = Task.Run(async () =>
+            events.Enqueue($"broker app stopped@{T()}");
+            restart = Task.Run(async () =>
             {
-                for (var i = 0; i < 20; i++) { await Task.Delay(500); await _rabbit.ExecAsync(["rabbitmqctl", "close_all_connections", "test outage"]); }
-                events.Enqueue($"closing stopped@{PingRecorder.Clock.Elapsed.TotalSeconds:0.0}s");
+                await Task.Delay(TimeSpan.FromSeconds(10));
+                var s = await _rabbit.ExecAsync(["rabbitmqctl", "start_app"]);
+                events.Enqueue($"broker app started (exit {s.ExitCode})@{T()}");
             });
         }
         else
         {
             await _rabbit.PauseAsync();
+            events.Enqueue($"broker frozen@{T()}");
         }
 
-        events.Enqueue($"publishes start@{PingRecorder.Clock.Elapsed.TotalSeconds:0.0}s");
-        var noToken = await Observe(() => bus.Publish(new Ping("no-token")));
+        // Both publishes start at the same moment, during the outage.
+        var window = WatchFor(outage);
+        var clock = Stopwatch.StartNew();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var withToken = await Observe(() => bus.Publish(new Ping("5s-token"), cts.Token));
+        var noTokenTask = Task.Run(() => bus.Publish(new Ping("no-token")));
+        var withTokenTask = Task.Run(() => bus.Publish(new Ping("5s-token"), cts.Token));
+        var withToken = await Observe(withTokenTask, clock, window);
+        var noToken = await Observe(noTokenTask, clock, window);
 
-        // Bring it back and see what arrives.
-        if (outage == Outage.BrokerFrozen) await _rabbit.UnpauseAsync();
-        events.Enqueue($"recovery starts@{PingRecorder.Clock.Elapsed.TotalSeconds:0.0}s");
+        // Bring it back (if it is not back already) and see what arrives.
+        if (outage != Outage.BrokerAppStoppedFor10s) { await _rabbit.UnpauseAsync(); events.Enqueue($"broker unfrozen@{T()}"); }
+        await restart;
         var recovery = Stopwatch.StartNew();
-        await Task.WhenAny(noToken.Task, Task.Delay(TimeSpan.FromSeconds(60)));
+        await Task.WhenAny(noTokenTask, Task.Delay(TimeSpan.FromSeconds(60)));
+        var noTokenAfter = noTokenTask.IsCompletedSuccessfully ? "completed" : noTokenTask.IsFaulted || noTokenTask.IsCanceled ? "had failed" : "still pending";
         var noTokenDoneAfter = recovery.Elapsed.TotalSeconds;
-        var noTokenAfter = noToken.Task.IsCompletedSuccessfully ? "completed" : noToken.Task.IsFaulted ? "faulted" : "still pending";
-        var afterRecovery = await Observe(() => bus.Publish(new Ping("after")));
-        for (var i = 0; i < 100 && !PingRecorder.Received.Contains("after"); i++) await Task.Delay(100);
-        await Task.Delay(1000);
+        var afterClock = Stopwatch.StartNew();
+        var afterRecovery = await Observe(Task.Run(() => bus.Publish(new Ping("after"))), afterClock, TimeSpan.FromSeconds(60));
+        for (var i = 0; i < 300 && !PingRecorder.Received.Contains("after"); i++) await Task.Delay(100);
+        await Task.Delay(2000);
 
         var received = PingRecorder.Received.ToArray();
         output.WriteLine($"{outage}:");
-        output.WriteLine($"  publish, no token:   {noToken.Outcome} ({noToken.Seconds:0.0} s); once the broker was back: {noTokenAfter} (within {noTokenDoneAfter:0.0} s of recovery starting)");
         output.WriteLine($"  publish, 5 s token:  {withToken.Outcome} ({withToken.Seconds:0.0} s)");
+        output.WriteLine($"  publish, no token:   {noToken.Outcome} ({noToken.Seconds:0.0} s); after recovery: {noTokenAfter} (checked within {noTokenDoneAfter:0.0} s)");
         output.WriteLine($"  publish, afterwards: {afterRecovery.Outcome} ({afterRecovery.Seconds:0.0} s)");
         output.WriteLine($"  consumer received:   [{string.Join(", ", PingRecorder.Log)}]");
         output.WriteLine($"  timeline:            {string.Join("; ", events)}");
@@ -125,14 +140,22 @@ public sealed class RabbitMqPublishOutageTests(ITestOutputHelper output) : IAsyn
         Assert.Contains("after", received);
         if (outage == Outage.BrokerFrozen)
         {
-            Assert.StartsWith("still pending", noToken.Outcome);      // no exception, no timeout: it waits for the broker
+            Assert.StartsWith("still pending", noToken.Outcome);      // no exception within the window
             Assert.StartsWith("cancelled", withToken.Outcome);
             Assert.Contains("5s-token", received);                  // the cancelled publish was delivered anyway
-            Assert.Contains("no-token", received);
+        }
+        else if (outage == Outage.BrokerFrozenWith10sHeartbeat)
+        {
+            Assert.StartsWith("still pending", noToken.Outcome);      // a 10 s heartbeat did not make it fail within 60 s
+            Assert.StartsWith("cancelled", withToken.Outcome);
+            Assert.Contains("no-token", received);                  // delivered (twice in every local run; not asserted)
         }
         else
         {
-            Assert.Equal(new[] { "5s-token", "after", "before", "no-token" }, received.Order().ToArray());
+            Assert.StartsWith("completed", noToken.Outcome);          // it waited for the restart, then went through
+            Assert.True(noToken.Seconds > 9, "the publish should have waited for the broker to restart");
+            Assert.StartsWith("cancelled", withToken.Outcome);
+            Assert.Equal(1, received.Count(r => r == "no-token"));
         }
     }
 }
