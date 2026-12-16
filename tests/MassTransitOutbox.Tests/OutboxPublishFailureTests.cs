@@ -8,7 +8,8 @@ using Xunit.Abstractions;
 namespace MassTransitOutbox.Tests;
 
 // What should an outbox relay do with a message whose publish fails? Three strategies, run against the same two failures:
-// a transient one (the publish of message 3 fails once, then works) and a poison one (message 3 can never be published).
+// a transient one (the publish of message 3 fails once, then works), a poison one (message 3 can never be published), and a
+// broker outage (every publish fails, with a TimeoutException, for the first 6 passes).
 // Outbox rows live in real PostgreSQL; the bus is MassTransit's in-memory transport; failures come from a publish filter.
 public sealed class OutboxPublishFailureTests(ITestOutputHelper output) : IAsyncLifetime
 {
@@ -34,16 +35,21 @@ public sealed class OutboxPublishFailureTests(ITestOutputHelper output) : IAsync
 
     public record OrderPlaced(int Seq);
 
-    public enum Strategy { MarkProcessedWithError, StopAtFirstFailure, RetryThenPark }
-    public enum Failure { TransientOnce, Poison }
+    public enum Strategy { MarkProcessedWithError, StopAtFirstFailure, RetryThenPark, RetryThenParkMessageErrorsOnly }
+    public enum Failure { TransientOnce, Poison, Outage }
 
-    static class Faults { public static Failure Kind; public static int Seq; public static int Failures; }
+    static class Faults { public static Failure Kind; public static int Seq; public static int Failures; public static int Pass; }
 
     sealed class FailingPublish<T> : IFilter<PublishContext<T>> where T : class
     {
         public Task Send(PublishContext<T> context, IPipe<PublishContext<T>> next)
         {
-            if (context.Message is OrderPlaced m && m.Seq == Faults.Seq
+            if (Faults.Kind == Failure.Outage && Faults.Pass < 6)
+            {
+                Interlocked.Increment(ref Faults.Failures);
+                throw new TimeoutException("broker unreachable (simulated)");
+            }
+            if (Faults.Kind != Failure.Outage && context.Message is OrderPlaced m && m.Seq == Faults.Seq
                 && (Faults.Kind == Failure.Poison || Faults.Failures == 0))
             {
                 Interlocked.Increment(ref Faults.Failures);
@@ -80,7 +86,7 @@ public sealed class OutboxPublishFailureTests(ITestOutputHelper output) : IAsync
             try
             {
                 await bus.Publish(new OrderPlaced(seq));
-                await ExecAsync(conn, tx, "UPDATE outbox SET processed_on = now() WHERE seq = $1", seq);
+                await ExecAsync(conn, tx, "UPDATE outbox SET processed_on = now(), error = NULL WHERE seq = $1", seq);
             }
             catch (Exception ex)
             {
@@ -91,6 +97,10 @@ public sealed class OutboxPublishFailureTests(ITestOutputHelper output) : IAsync
                     continue;
                 }
                 if (strategy == Strategy.StopAtFirstFailure)
+                    break;
+
+                // A broker-level failure says nothing about this message: wait, without counting an attempt.
+                if (strategy == Strategy.RetryThenParkMessageErrorsOnly && ex is TimeoutException)
                     break;                                            // retry the same row on the next pass
 
                 // RetryThenPark: count the attempt; after MaxAttempts park the row and let the rest go on.
@@ -123,10 +133,13 @@ public sealed class OutboxPublishFailureTests(ITestOutputHelper output) : IAsync
     [InlineData(Strategy.MarkProcessedWithError, Failure.Poison)]
     [InlineData(Strategy.StopAtFirstFailure, Failure.Poison)]
     [InlineData(Strategy.RetryThenPark, Failure.Poison)]
+    [InlineData(Strategy.RetryThenParkMessageErrorsOnly, Failure.Poison)]
+    [InlineData(Strategy.RetryThenPark, Failure.Outage)]
+    [InlineData(Strategy.RetryThenParkMessageErrorsOnly, Failure.Outage)]
     public async Task Message_3_of_6_fails_to_publish(Strategy strategy, Failure failure)
     {
         Recorder.Received.Clear();
-        Faults.Kind = failure; Faults.Seq = 3; Faults.Failures = 0;
+        Faults.Kind = failure; Faults.Seq = 3; Faults.Failures = 0; Faults.Pass = 0;
         await using (var insert = _db.CreateCommand("INSERT INTO outbox (seq) SELECT generate_series(1, 6)"))
             await insert.ExecuteNonQueryAsync();
 
@@ -141,10 +154,11 @@ public sealed class OutboxPublishFailureTests(ITestOutputHelper output) : IAsync
         await busControl.StartAsync();
         var bus = provider.GetRequiredService<IBus>();
 
-        const int passes = 5;
+        const int passes = 8;
         var deliveredAfterPass = new List<int>();
         for (var pass = 0; pass < passes; pass++)
         {
+            Faults.Pass = pass;
             await PassAsync(strategy, bus);
             await Task.Delay(200);                                   // let the in-memory consumer catch up
             deliveredAfterPass.Add(Recorder.Received.Count);
@@ -174,10 +188,18 @@ public sealed class OutboxPublishFailureTests(ITestOutputHelper output) : IAsync
                 Assert.Equal(new[] { 1, 2 }, received);              // 3 blocks everything behind it, on every pass
                 Assert.Equal(4, pending);
                 break;
+            case (Strategy.RetryThenPark, Failure.Outage):
+                Assert.Equal(new[] { 3, 4, 5, 6 }, received);       // the outage parked 1 and 2, which were never at fault
+                Assert.Equal(2, parked);
+                break;
+            case (Strategy.RetryThenParkMessageErrorsOnly, Failure.Outage):
+                Assert.Equal(new[] { 1, 2, 3, 4, 5, 6 }, received);
+                Assert.Equal(0, parked);
+                break;
             case (Strategy.RetryThenPark, Failure.TransientOnce):
                 Assert.Equal(new[] { 1, 2, 3, 4, 5, 6 }, received);
                 break;
-            case (Strategy.RetryThenPark, Failure.Poison):
+            case (Strategy.RetryThenPark or Strategy.RetryThenParkMessageErrorsOnly, Failure.Poison):
                 Assert.Equal(new[] { 1, 2, 4, 5, 6 }, received);    // 3 parked after MaxAttempts passes, then the rest flows
                 Assert.Equal(1, parked);
                 Assert.Equal(MaxAttempts, Faults.Failures);
