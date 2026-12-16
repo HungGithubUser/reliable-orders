@@ -93,32 +93,70 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
     [Fact]
     public async Task A_message_that_cannot_be_parsed_is_parked_and_the_partition_keeps_moving()
     {
+        // Produced straight to the topic, as a buggy producer in another service would: one copy on every partition,
+        // so whichever partition the next order lands on, it is queued right behind a poison message.
+        var poisonIds = await ProducePoisonOnEveryPartitionAsync(Guid.NewGuid().ToString(), "{ this is not json", "OrderPaid");
+
         var orderId = Guid.NewGuid();
-        var poisonId = Guid.NewGuid();
-
-        // Produced straight to the topic, as a buggy producer in another service would.
-        await ProduceRawAsync(orderId.ToString(), "{ this is not json", new()
-        {
-            [MessageHeaders.MessageId] = poisonId.ToString(),
-            [MessageHeaders.Type] = "OrderPaid",
-        });
-
-        await PlaceAsync(orderId); // same key, same partition: queued right behind the poison message
+        await PlaceAsync(orderId);
 
         await EventuallyAsync(orderId, s => s.Status == "Placed", TimeSpan.FromSeconds(60));
-        Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1", poisonId));
+        foreach (var poisonId in poisonIds)
+        {
+            Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1", poisonId));
+        }
     }
 
     [Fact]
     public async Task A_message_without_headers_is_parked_instead_of_stopping_the_consumer()
     {
-        var orderId = Guid.NewGuid();
-        await ProduceRawAsync(orderId.ToString(), "{}", headers: new());
+        var poisonKey = Guid.NewGuid().ToString();
+        await ProducePoisonOnEveryPartitionAsync(poisonKey, "{}", type: null);
 
+        var orderId = Guid.NewGuid();
         await PlaceAsync(orderId);
 
         await EventuallyAsync(orderId, s => s.Status == "Placed", TimeSpan.FromSeconds(60));
-        Assert.True(await infra.CountAsync("select count(*) from dead_letters where error like 'Missing header%'") >= 1);
+        Assert.Equal(_options.Partitions, await infra.CountAsync("select count(*) from dead_letters where entity_key = $1 and error like 'Missing header%'", poisonKey));
+    }
+
+    [Fact]
+    public async Task Later_messages_of_an_order_with_a_dead_letter_are_parked_and_replayed_in_order_after_a_fix()
+    {
+        var poisoned = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var poisonIds = await ProducePoisonOnEveryPartitionAsync(poisoned.ToString(), "{ this is not json", "OrderPaid");
+
+        await PlaceAsync(poisoned); // queued behind the poison message with the same key
+        await PlaceAsync(other);
+
+        await EventuallyAsync(other, s => s.Status == "Placed", TimeSpan.FromSeconds(60)); // other orders keep flowing
+        await EventuallyAsync(() => infra.CountAsync(
+            "select count(*) from dead_letters where entity_key = $1 and resolved_at is null", poisoned.ToString()), poisonIds.Count + 1);
+        Assert.Null(await GetAsync(poisoned)); // OrderPlaced was parked, not applied behind a missing message
+
+        var parked = await _http.GetFromJsonAsync<List<ParkedMessage>>($"/admin/dead-letters/{poisoned}");
+        Assert.Equal(poisonIds.Count + 1, parked!.Count);
+        Assert.Single(parked, p => p.Type == "OrderPlaced" && p.Error.StartsWith("Parked behind"));
+
+        // Replaying before the fix stops at the first message that still fails, and applies nothing after it.
+        var refused = await _http.PostAsync($"/admin/dead-letters/{poisoned}/replay", null);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Null(await GetAsync(poisoned));
+
+        // The "fix" for a malformed message is to skip it; then the parked OrderPlaced is applied.
+        foreach (var poisonId in poisonIds)
+        {
+            Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync($"/admin/dead-letters/messages/{poisonId}/skip", null)).StatusCode);
+        }
+        var replay = await _http.PostAsync($"/admin/dead-letters/{poisoned}/replay", null);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(1, (await replay.Content.ReadFromJsonAsync<ReplayResult>())!.Replayed);
+        Assert.Equal("Placed", (await GetAsync(poisoned))!.Status);
+
+        // Nothing is open for the order any more, so its next event flows straight through.
+        await _http.PostAsJsonAsync($"/orders/{poisoned}/payment", new { paymentId = "pay-1" });
+        await EventuallyAsync(poisoned, s => s.Status == "Paid", TimeSpan.FromSeconds(60));
     }
 
     // --- helpers -------------------------------------------------------------------------------
@@ -209,12 +247,24 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
         return count;
     }
 
-    private async Task ProduceRawAsync(string key, string value, Dictionary<string, string> headers)
+    /// <summary>Produces the same bad message to every partition (explicitly, bypassing the key); returns the message ids.</summary>
+    private async Task<List<Guid>> ProducePoisonOnEveryPartitionAsync(string key, string value, string? type)
     {
         using var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = _options.BootstrapServers }).Build();
-        var kafkaHeaders = new Headers();
-        foreach (var (name, headerValue) in headers) kafkaHeaders.Add(name, Encoding.UTF8.GetBytes(headerValue));
-        await producer.ProduceAsync(_options.Topic, new Message<string, string> { Key = key, Value = value, Headers = kafkaHeaders });
+        var ids = new List<Guid>();
+        for (var p = 0; p < _options.Partitions; p++)
+        {
+            var headers = new Headers();
+            if (type is not null)
+            {
+                var id = Guid.NewGuid();
+                ids.Add(id);
+                headers.Add(MessageHeaders.MessageId, Encoding.UTF8.GetBytes(id.ToString()));
+                headers.Add(MessageHeaders.Type, Encoding.UTF8.GetBytes(type));
+            }
+            await producer.ProduceAsync(new TopicPartition(_options.Topic, p), new Message<string, string> { Key = key, Value = value, Headers = headers });
+        }
+        return ids;
     }
 
     public async Task DisposeAsync()
