@@ -30,7 +30,11 @@ public sealed class OrderEventsConsumer(
             BootstrapServers = options.BootstrapServers,
             GroupId = options.ConsumerGroup,
             AutoOffsetReset = AutoOffsetReset.Earliest,
-            EnableAutoCommit = false,
+            // Commit after processing, without a broker round trip per message: the offset is only *stored* once the
+            // message is handled, and the client commits stored offsets in the background every 5 s, on rebalance
+            // and on Close. A crash replays at most those 5 s of messages; the projector deduplicates them.
+            EnableAutoCommit = true,
+            EnableAutoOffsetStore = false,
         }).Build();
 
         consumer.Subscribe(options.Topic);
@@ -42,12 +46,12 @@ public sealed class OrderEventsConsumer(
                 try
                 {
                     await HandleWithRetryAsync(result, ct);
-                    consumer.Commit(result);
+                    consumer.StoreOffset(result);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
                     // Last line of defence. An exception must never stop the host, and must never skip the message:
-                    // without the Seek, the next Consume would return the following message and its commit would
+                    // without the Seek, the next Consume would return the following message and its stored offset would
                     // silently move past this one.
                     log.LogError(ex, "Unexpected failure at {Position}, reading it again", result.TopicPartitionOffset);
                     consumer.Seek(result.TopicPartitionOffset);
