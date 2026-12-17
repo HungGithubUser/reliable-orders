@@ -154,7 +154,11 @@ public sealed class RetryOnFrozenDatabaseTests(ITestOutputHelper output) : IAsyn
         Assert.True(rows >= 1);
         switch (key, frozenSeconds)
         {
+            // On a loaded CI runner the unfreeze can come after the retries have run out: then the caller gets
+            // RetryLimitExceededException and the row is saved once (seen on GitHub Actions on 17 Dec 2026).
+            case (Key.DatabaseGenerated, 12) when outcome.Contains("RetryLimitExceededException"): Assert.Equal(1, rows); break;
             case (Key.DatabaseGenerated, 12): Assert.Equal(2, rows); Assert.StartsWith("SaveChanges succeeded", outcome); break;   // a silent duplicate
+            case (Key.ClientGenerated, 12) when outcome.Contains("RetryLimitExceededException"): Assert.Equal(1, rows); break;
             case (Key.ClientGenerated, 12): Assert.Equal(1, rows); Assert.Contains("23505", outcome); break;                     // saved, but the caller sees an error
             case (Key.ClientGeneratedWithVerifySucceeded, 12): Assert.Equal(1, rows); Assert.StartsWith("SaveChanges succeeded", outcome); break; // the retry saw the row and stopped
             case (Key.DatabaseGenerated, 60): Assert.Equal(1, rows); Assert.Contains("RetryLimitExceededException", outcome); break; // saved, but the caller sees an error
