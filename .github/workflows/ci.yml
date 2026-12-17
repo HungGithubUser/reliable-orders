@@ -23,6 +23,7 @@ jobs:
           - HttpResilience.Tests
           - Wolverine.Tests
           - RedisStreams.Tests
+          - KafkaShutdown.Tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
