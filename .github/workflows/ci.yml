@@ -21,6 +21,7 @@ jobs:
           - RabbitMqConfirms.Tests
           - AzureServiceBus.Tests
           - HttpResilience.Tests
+          - Wolverine.Tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
