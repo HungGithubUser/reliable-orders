@@ -10,5 +10,6 @@
     <Project Path="tests/AzureServiceBus.Tests/AzureServiceBus.Tests.csproj" />
     <Project Path="tests/HttpResilience.Tests/HttpResilience.Tests.csproj" />
     <Project Path="tests/Wolverine.Tests/Wolverine.Tests.csproj" />
+    <Project Path="tests/RedisStreams.Tests/RedisStreams.Tests.csproj" />
   </Folder>
 </Solution>
