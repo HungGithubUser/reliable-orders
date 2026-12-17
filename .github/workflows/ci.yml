@@ -22,6 +22,7 @@ jobs:
           - AzureServiceBus.Tests
           - HttpResilience.Tests
           - Wolverine.Tests
+          - RedisStreams.Tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
