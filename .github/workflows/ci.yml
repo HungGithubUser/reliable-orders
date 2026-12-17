@@ -6,17 +6,34 @@ on:
   pull_request:
 
 jobs:
-  build-and-test:
+  test:
+    # One job per test project, in parallel: each project starts its own containers,
+    # and the timing tests are steadier when they do not share a runner.
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - Orders.Tests
+          - EfConcurrency.Tests
+          - MassTransitOutbox.Tests
+          - RabbitMqConfirms.Tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - run: dotnet restore
-      - run: dotnet build --no-restore -c Release
-      # Everything except the PostgreSQL timing tests, projects in parallel.
-      - run: dotnet test --no-build -c Release --logger "console;verbosity=normal" --filter "FullyQualifiedName!~EfConcurrency.Tests"
-      # The PostgreSQL freeze/restart tests measure timings, so they run alone, one class at a time (xunit.runner.json).
-      - run: dotnet test tests/EfConcurrency.Tests/EfConcurrency.Tests.csproj --no-build -c Release --logger "console;verbosity=normal"
+      - run: dotnet build tests/${{ matrix.project }}/${{ matrix.project }}.csproj -c Release
+      - run: dotnet test tests/${{ matrix.project }}/${{ matrix.project }}.csproj --no-build -c Release --logger "console;verbosity=normal"
+
+  build:
+    # The whole solution must still build (src projects and every test project).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build -c Release
