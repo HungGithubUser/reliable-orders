@@ -88,6 +88,7 @@ public sealed class KafkaFrozenBrokerTests(ITestOutputHelper output) : IAsyncLif
             BootstrapServers = _kafka.GetBootstrapAddress(),
             MessageTimeoutMs = 10_000,
             EnableIdempotence = idempotent,
+            Debug = "msg,protocol",                                 // to see how librdkafka classifies the timeout
         });
         await WarmUpAsync(producer);
 
@@ -107,6 +108,9 @@ public sealed class KafkaFrozenBrokerTests(ITestOutputHelper output) : IAsyncLif
 
         var copies = await CopiesInTopicAfterUnpauseAsync(producer, key);
         output.WriteLine($"MessageTimeoutMs=10000 idempotence={idempotent}: copies of the timed-out message in the topic after unpause: {copies}");
+        output.WriteLine($"Native librdkafka version: {Library.VersionString}");
+        foreach (var l in _logs.Where(l => l.Contains("MSGSET") || l.Contains("ersist") || l.Contains("actions") || l.Contains("Timed out") || l.Contains("TIMEOUT")).Take(15))
+            output.WriteLine($"Debug {l}");
         DumpLogs();
         Assert.Equal(1, LastCount); // ...and yet the message is in the topic
     }
