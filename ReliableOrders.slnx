@@ -8,5 +8,6 @@
     <Project Path="tests/RabbitMqConfirms.Tests/RabbitMqConfirms.Tests.csproj" />
     <Project Path="tests/EfConcurrency.Tests/EfConcurrency.Tests.csproj" />
     <Project Path="tests/AzureServiceBus.Tests/AzureServiceBus.Tests.csproj" />
+    <Project Path="tests/HttpResilience.Tests/HttpResilience.Tests.csproj" />
   </Folder>
 </Solution>
