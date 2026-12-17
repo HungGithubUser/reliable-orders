@@ -393,8 +393,10 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
                 Assert.Equal(0, tCalls + oCalls);
                 Assert.Empty(errors);
                 Assert.Empty(Succeeded);
-                Assert.Equal(4, pCalls);
-                Assert.Equal(2, records.Count(r => r.Redelivered));
+                // Two calls per round (Immediate(1)). Locally the 32 s window held two rounds (4 calls); on a slow CI
+                // runner (run 49973257188) a third round fell inside it (6 calls). Every round after the first is redelivered.
+                Assert.Contains(pCalls, new[] { 4, 6 });
+                Assert.Equal(pCalls - 2, records.Count(r => r.Redelivered));
                 Assert.InRange(records.First(r => r.Redelivered).At, 15, 30);
                 Assert.Contains(warnings, w => w.Contains("unknown exchange type"));
                 Assert.Equal(0, consumers);
