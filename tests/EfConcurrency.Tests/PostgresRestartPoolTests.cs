@@ -288,9 +288,14 @@ public sealed class PostgresRestartPoolTests(PostgresRestartFixture fx, ITestOut
         switch (scenario, waitSeconds)
         {
             case (Raw.RestartSequential or Raw.TerminateSequential or Raw.KillOneBackend9 or Raw.RestartTcpKeepalive, _):
-            case (Raw.RestartIdleLifetime2s or Raw.RestartConnectionLifetime2s or Raw.RestartKeepalive1s, 0):
                 Assert.Equal(1, failures);                    // one broken connection, then Npgsql clears the rest of the pool
                 Assert.NotNull(outcomes[0].Error);
+                break;
+            case (Raw.RestartIdleLifetime2s or Raw.RestartConnectionLifetime2s or Raw.RestartKeepalive1s, 0):
+                // A race: the setting's timer or age check against the first request. Locally the request always won
+                // (1 failure); on a GitHub Actions runner the 1-second keepalive ping won once (0 failures).
+                Assert.InRange(failures, 0, 1);
+                if (failures == 1) Assert.NotNull(outcomes[0].Error);
                 break;
             case (Raw.RestartParallel or Raw.TerminateParallel, _):
                 Assert.Equal(Warm, failures);                 // every request already holding a dead connection fails
