@@ -11,5 +11,6 @@
     <Project Path="tests/HttpResilience.Tests/HttpResilience.Tests.csproj" />
     <Project Path="tests/Wolverine.Tests/Wolverine.Tests.csproj" />
     <Project Path="tests/RedisStreams.Tests/RedisStreams.Tests.csproj" />
+    <Project Path="tests/KafkaShutdown.Tests/KafkaShutdown.Tests.csproj" />
   </Folder>
 </Solution>
