@@ -7,5 +7,6 @@
     <Project Path="tests/MassTransitOutbox.Tests/MassTransitOutbox.Tests.csproj" />
     <Project Path="tests/RabbitMqConfirms.Tests/RabbitMqConfirms.Tests.csproj" />
     <Project Path="tests/EfConcurrency.Tests/EfConcurrency.Tests.csproj" />
+    <Project Path="tests/AzureServiceBus.Tests/AzureServiceBus.Tests.csproj" />
   </Folder>
 </Solution>
