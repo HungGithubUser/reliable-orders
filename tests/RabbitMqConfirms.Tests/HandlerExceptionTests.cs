@@ -77,6 +77,7 @@ public sealed class HandlerExceptionTests(ITestOutputHelper output) : IAsyncLife
         Assert.Equal(1, unacked);
         Assert.True(rig.Channel.IsOpen);
         Assert.Single(rig.CallbackEvents);
+        Assert.Empty(rig.ConnCallbackEvents);
         await rig.Connection.DisposeAsync();
     }
 
@@ -115,6 +116,12 @@ public sealed class HandlerExceptionTests(ITestOutputHelper output) : IAsyncLife
         Assert.Equal(["poison-1"], rig.Deliveries.Select(d => d.Id).ToArray());
         Assert.Equal(2, ready);
         Assert.Equal(1, unacked);
+        await rig.Channel.CloseAsync();
+        var after = (ready: -1, unacked: -1);
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < until) { after = await CountsAsync(queue); if (after.ready == 3 && after.unacked == 0) break; await Task.Delay(200); }
+        output.WriteLine($"[conc={concurrency}] prefetch 1 after channel close: ready={after.ready} unacked={after.unacked}");
+        Assert.Equal((3, 0), after);
         await rig.Connection.DisposeAsync();
     }
 
