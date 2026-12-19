@@ -113,6 +113,83 @@ The suite covers the pure decisions, concurrency conflicts, outbox atomicity, th
 - Pipelining (`Kafka:PipelinedPublish=true`) queues the whole batch and then awaits every delivery report. It is 3-10x faster again, and `PipelinedRelayOrderingTests` checks that per-order order holds on a real broker. The cost: if the broker is unreachable for longer than `message.timeout.ms`, message N of an order can time out while N+1 still gets through, and N is then re-published after N+1. librdkafka's `enable.gapless.guarantee` (turned on in this mode) does not cover timeouts. Use it only when consumers tolerate that, for example by checking per-order versions.
 - On a real network the sequential numbers drop with the round trip (1 ms RTT caps it near 1,000 msg/s); pipelining is far less sensitive to it.
 
+## Write-ups: what each test project measured
+
+Each test project here backs one or more posts that explain the result in plain words. Each post says what was measured and on which versions.
+
+### [AzureServiceBus.Tests](tests/AzureServiceBus.Tests)
+
+- [Azure Service Bus peek-lock in .NET: with lock renewal off, a slow handler ran 10 times and was dead-lettered](https://hunggithubuser.github.io/reliable-backend/blog/azure-service-bus-peek-lock-slow-handler-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [EfConcurrency.Tests](tests/EfConcurrency.Tests)
+
+- [EF Core EnableRetryOnFailure against a frozen PostgreSQL: a silent duplicate insert, and errors for rows that were saved](https://hunggithubuser.github.io/reliable-backend/blog/ef-core-retry-on-failure-frozen-postgresql-duplicate-insert.html?utm_source=github&utm_campaign=readme-posts)
+- [EF Core EnableRetryOnFailure with an outbox transaction: the retry that writes an orphan message](https://hunggithubuser.github.io/reliable-backend/blog/ef-core-retry-strategy-transaction-outbox-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [EF Core with SERIALIZABLE on PostgreSQL: 40001 instead of lost updates, and retries that work only if they repeat the read](https://hunggithubuser.github.io/reliable-backend/blog/ef-core-serializable-repeatable-read-40001-retry-postgresql.html?utm_source=github&utm_campaign=readme-posts)
+- [Lost updates in parallel .NET message handlers: measured with EF Core on PostgreSQL](https://hunggithubuser.github.io/reliable-backend/blog/ef-core-lost-updates-concurrent-handlers-postgresql.html?utm_source=github&utm_campaign=readme-posts)
+- [Npgsql through PgBouncer transaction pooling: two lock holders, leaked SETs and another client's query result](https://hunggithubuser.github.io/reliable-backend/blog/npgsql-pgbouncer-transaction-mode-advisory-lock-set-prepared-statements.html?utm_source=github&utm_campaign=readme-posts)
+- [The Npgsql connection pool after a PostgreSQL restart: one failed request, or one per busy connection](https://hunggithubuser.github.io/reliable-backend/blog/npgsql-connection-pool-after-postgresql-restart.html?utm_source=github&utm_campaign=readme-posts)
+
+### [Hangfire.Tests](tests/Hangfire.Tests)
+
+- [Hangfire with PostgreSQL: when a background job runs twice (killed worker, job longer than the invisibility timeout, shutdown, retries), measured](https://hunggithubuser.github.io/reliable-backend/blog/hangfire-postgresql-duplicate-job-execution-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [HttpResilience.Tests](tests/HttpResilience.Tests)
+
+- [HttpClient AddStandardResilienceHandler and POST: an order per attempt, and a timeout for orders that were created](https://hunggithubuser.github.io/reliable-backend/blog/httpclient-standard-resilience-handler-post-retry-duplicate-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [KafkaShutdown.Tests](tests/KafkaShutdown.Tests)
+
+- [Kafka consumer shutdown in .NET, tested: without Close() the partition stalled 44 s; a SIGKILL under auto-commit lost a message](https://hunggithubuser.github.io/reliable-backend/blog/kafka-consumer-sigterm-sigkill-graceful-shutdown-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [MassTransitOutbox.Tests](tests/MassTransitOutbox.Tests)
+
+- [A MassTransit outbox bug worth checking for: Publish after SaveChanges, found in evolutionary-architecture-by-example](https://hunggithubuser.github.io/reliable-backend/blog/evolutionary-architecture-masstransit-outbox-review.html?utm_source=github&utm_campaign=readme-posts)
+- [EshopModularMonoliths' outbox, reviewed: one failed publish resends the batch, overlapping replicas send it twice](https://hunggithubuser.github.io/reliable-backend/blog/eshop-modular-monoliths-outbox-review.html?utm_source=github&utm_campaign=readme-posts)
+- [MassTransit EF Core inbox, measured: it drops duplicates inside the window, not after it or with a new MessageId](https://hunggithubuser.github.io/reliable-backend/blog/masstransit-ef-core-inbox-duplicate-detection-window-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [MassTransit Publish when RabbitMQ goes away: it waits, a cancelled publish may still arrive, and one success can deliver twice](https://hunggithubuser.github.io/reliable-backend/blog/masstransit-rabbitmq-publish-broker-outage-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [MassTransit consumer, RabbitMQ outage mid-message: if the connection closes before the ack, the handler runs twice](https://hunggithubuser.github.io/reliable-backend/blog/masstransit-consumer-rabbitmq-restart-mid-message-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [MassTransit poison messages on RabbitMQ: in-memory retry holds the consumer, redelivery multiplies handler calls, and without the delayed-exchange plugin the endpoint stalls](https://hunggithubuser.github.io/reliable-backend/blog/masstransit-poison-message-retry-redelivery-rabbitmq-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [RabbitMQ quorum queue delivery limit in .NET: 21 deliveries, then dropped, and the MassTransit messages it drops without a fault or _error entry](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-quorum-queue-delivery-limit-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [When an outbox publish fails: mark it done, stop, or retry and park (tested)](https://hunggithubuser.github.io/reliable-backend/blog/outbox-publish-failure-strategies-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [Orders.Tests](tests/Orders.Tests)
+
+- ["The connection pool has been exhausted": Npgsql and parallel .NET message handlers, measured](https://hunggithubuser.github.io/reliable-backend/blog/npgsql-connection-pool-exhausted-parallel-handlers.html?utm_source=github&utm_campaign=readme-posts)
+- [A new Kafka consumer group in .NET skips messages by default: auto.offset.reset, tested](https://hunggithubuser.github.io/reliable-backend/blog/kafka-auto-offset-reset-new-consumer-group-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [A slow Kafka handler in .NET gets the same message processed twice: max.poll.interval.ms, tested](https://hunggithubuser.github.io/reliable-backend/blog/kafka-max-poll-interval-slow-handler-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Adding Kafka partitions breaks per-key ordering, and librdkafka's default partitioner is not Java's](https://hunggithubuser.github.io/reliable-backend/blog/kafka-adding-partitions-key-ordering-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [BackgroundService message consumers in .NET 10: exceptions, startup and graceful shutdown, tested](https://hunggithubuser.github.io/reliable-backend/blog/backgroundservice-consumer-exceptions-shutdown-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Confluent.Kafka Commit when the broker freezes: it blocked for the whole outage, and UnknownMemberId does not say whether the offset was saved](https://hunggithubuser.github.io/reliable-backend/blog/kafka-consumer-commit-frozen-broker-unknown-member-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Confluent.Kafka ProduceAsync when the broker freezes: a NotPersisted timeout that was persisted, and a duplicate without idempotence](https://hunggithubuser.github.io/reliable-backend/blog/kafka-produceasync-frozen-broker-timeout-duplicate-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Kafka consumer offsets in .NET: the default can lose messages, Commit per message is slow, here is the fix](https://hunggithubuser.github.io/reliable-backend/blog/kafka-consumer-offset-commit-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Kafka cooperative-sticky rebalancing in .NET: what changes in your handlers, and the rolling-deploy trap](https://hunggithubuser.github.io/reliable-backend/blog/kafka-cooperative-sticky-rebalancing-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Kafka producer retries without idempotence: 50 successes, 52 messages, reordered in 2 of 3 runs](https://hunggithubuser.github.io/reliable-backend/blog/kafka-producer-retry-duplicates-reordering-idempotence-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Kafka transactions in .NET: an unfinished transaction stalls read_committed consumers of its partition, tested](https://hunggithubuser.github.io/reliable-backend/blog/kafka-transactions-read-committed-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Leader election with a PostgreSQL advisory lock in .NET: which connection holds it matters](https://hunggithubuser.github.io/reliable-backend/blog/postgresql-advisory-lock-leader-election-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Npgsql transient errors in .NET: what IsTransient really covers, and the two retry traps](https://hunggithubuser.github.io/reliable-backend/blog/npgsql-transient-errors-retries-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Npgsql when PostgreSQL stops answering: a 30-second timeout that takes 60 seconds, and a COMMIT that failed but committed](https://hunggithubuser.github.io/reliable-backend/blog/npgsql-frozen-postgresql-timeouts-commit-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [One line took my .NET outbox relay from 170 to 4,000 Kafka messages a second](https://hunggithubuser.github.io/reliable-backend/blog/kafka-outbox-relay-linger-ms-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Outbox relay latency in .NET: polling vs PostgreSQL LISTEN/NOTIFY, measured](https://hunggithubuser.github.io/reliable-backend/blog/outbox-listen-notify-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Per-key parallel Kafka consumers in .NET: 25x throughput without breaking order or losing offsets](https://hunggithubuser.github.io/reliable-backend/blog/kafka-parallel-consumer-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [PostgreSQL as a job queue in .NET: FOR UPDATE SKIP LOCKED, measured](https://hunggithubuser.github.io/reliable-backend/blog/postgresql-job-queue-skip-locked-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [The outbox pattern in .NET without a framework (and the 3 bugs it prevents)](https://hunggithubuser.github.io/reliable-backend/blog/outbox-pattern-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [The outbox relay that silently skips messages: sequence ids and commit order in PostgreSQL](https://hunggithubuser.github.io/reliable-backend/blog/outbox-commit-order-postgresql.html?utm_source=github&utm_campaign=readme-posts)
+
+### [RabbitMqConfirms.Tests](tests/RabbitMqConfirms.Tests)
+
+- [RabbitMQ consumer timeout in .NET: tested on 4.1 and 4.4, and the late ack that raises no error](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-consumer-timeout-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [RabbitMQ publisher confirms in .NET: what an unconfirmed publish hides, and what confirms really cost](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-publisher-confirms-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [What a RabbitMQ consumer crash redelivers, and what autoAck loses: tested in .NET](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-prefetch-consumer-crash-redelivery-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [RedisStreams.Tests](tests/RedisStreams.Tests)
+
+- [Redis Streams consumer groups in .NET: a crashed consumer's message never comes back on its own, and one slower than the claim's min-idle-time is processed twice](https://hunggithubuser.github.io/reliable-backend/blog/redis-streams-consumer-group-crash-xautoclaim-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [Wolverine.Tests](tests/Wolverine.Tests)
+
+- [Wolverine's durable outbox when RabbitMQ is down: 200 of 200 delivered, and what Inline and Buffered sending lose](https://hunggithubuser.github.io/reliable-backend/blog/wolverine-durable-outbox-rabbitmq-outage-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
 ## Trade-offs worth knowing
 
 - **At-least-once, not exactly-once.** The outbox guarantees a message is sent at least once; idempotent consumers make the duplicates harmless. That is cheaper and more portable than distributed transactions.
