@@ -26,6 +26,7 @@ jobs:
           - KafkaShutdown.Tests
           - Hangfire.Tests
           - NetworkLatency.Tests
+          - KafkaPoisonMessage.Tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
