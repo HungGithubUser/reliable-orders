@@ -13,5 +13,6 @@
     <Project Path="tests/RedisStreams.Tests/RedisStreams.Tests.csproj" />
     <Project Path="tests/KafkaShutdown.Tests/KafkaShutdown.Tests.csproj" />
     <Project Path="tests/Hangfire.Tests/Hangfire.Tests.csproj" />
+    <Project Path="tests/NetworkLatency.Tests/NetworkLatency.Tests.csproj" />
   </Folder>
 </Solution>
