@@ -15,6 +15,7 @@
     <Project Path="tests/KafkaShutdown.Tests/KafkaShutdown.Tests.csproj" />
     <Project Path="tests/NetworkLatency.Tests/NetworkLatency.Tests.csproj" />
     <Project Path="tests/KafkaPoisonMessage.Tests/KafkaPoisonMessage.Tests.csproj" />
+    <Project Path="tests/KafkaStaticMembership.Tests/KafkaStaticMembership.Tests.csproj" />
     <Project Path="tests/KafkaMessageTooLarge.Tests/KafkaMessageTooLarge.Tests.csproj" />
   </Folder>
 </Solution>
