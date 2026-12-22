@@ -87,6 +87,23 @@ public sealed class KafkaMessageTooLargeTests(ITestOutputHelper output) : IAsync
     }
 
     [Fact]
+    public void With_defaults_fire_and_forget_Produce_throws_from_the_call_itself()
+    {
+        using var producer = Producer(new ProducerConfig { BootstrapServers = "127.0.0.1:1" });
+        Exception? thrown = null;
+        try
+        {
+            producer.Produce("orders", Message(Incompressible(1_200_000)));     // no delivery handler
+        }
+        catch (Exception ex) { thrown = ex; }
+        var code = (thrown as KafkaException)?.Error.Code;
+        output.WriteLine($"RESULT fire-and-forget Produce, defaults, unreachable broker, 1.2 MB: exception={(thrown is null ? "none" : thrown.GetType().Name)} code={code}");
+
+        Assert.IsType<ProduceException<string, byte[]>>(thrown);
+        Assert.Equal(ErrorCode.MsgSizeTooLarge, code);
+    }
+
+    [Fact]
     public async Task Raising_only_the_client_limit_moves_the_rejection_to_the_broker()
     {
         var topic = await CreateTopicAsync();
@@ -211,6 +228,58 @@ public sealed class KafkaMessageTooLargeTests(ITestOutputHelper output) : IAsync
         Assert.True(after.Ok);
         Assert.Equal(ErrorCode.MsgSizeTooLarge, tooBigForClient.Code);
         Assert.Equal([3_000_000], read.Select(r => r.Message.Value.Length));
+    }
+
+    [Fact]
+    public async Task With_both_limits_at_5_000_000_the_client_passes_38_bytes_more_than_the_broker_takes_and_Produce_loses_such_a_value_silently()
+    {
+        const int Limit = 5_000_000;
+        // Each limit on its own, measured the same way as the two defaults above.
+        var roomyTopic = await CreateTopicAsync(maxMessageBytes: 20_000_000);
+        using var producer = Producer(new ProducerConfig { MessageMaxBytes = Limit });
+        var clientLargest = await LargestAcceptedAsync(producer, roomyTopic, 4_900_000, 5_000_000);
+        var limitedTopic = await CreateTopicAsync(maxMessageBytes: Limit);
+        using (var roomyProducer = Producer(new ProducerConfig { MessageMaxBytes = Raised }))
+        {
+            var brokerLargest = await LargestAcceptedAsync(roomyProducer, limitedTopic, 4_900_000, 5_000_000);
+            output.WriteLine($"RESULT both limits {Limit}: largest value the client passes={clientLargest} bytes; largest value the broker accepts={brokerLargest} bytes; gap={clientLargest - brokerLargest} bytes");
+            Assert.Equal(4_999_919, brokerLargest);
+        }
+
+        // Both limits together on a new topic: a value the client passes and the broker rejects.
+        var topic = await CreateTopicAsync(maxMessageBytes: Limit);
+        var inGap = Incompressible(clientLargest);
+        Exception? thrown = null;
+        try
+        {
+            producer.Produce(topic, Message(inGap));                          // no delivery handler
+        }
+        catch (Exception ex) { thrown = ex; }
+        var left = producer.Flush(TimeSpan.FromSeconds(30));
+        var inTopic = ReadAll(topic).Count;
+        output.WriteLine($"RESULT both limits {Limit}, fire-and-forget Produce of {inGap.Length} bytes: exception={(thrown is null ? "none" : thrown.GetType().Name)} flushLeft={left} inTopic={inTopic}");
+
+        DeliveryReport<string, byte[]>? report = null;
+        producer.Produce(topic, Message(inGap), r => report = r);
+        producer.Flush(TimeSpan.FromSeconds(30));
+        var awaited = await SendAsync(producer, topic, inGap);
+        Exception? overClient = null;
+        try
+        {
+            producer.Produce(topic, Message(Incompressible(clientLargest + 1)));
+        }
+        catch (Exception ex) { overClient = ex; }
+        output.WriteLine($"RESULT both limits {Limit}, {inGap.Length} bytes: Produce with a handler: report={report?.Error.Code}; ProduceAsync: {awaited}; " +
+                         $"one byte more with Produce: exception={(overClient is null ? "none" : overClient.GetType().Name)}; inTopic={ReadAll(topic).Count}");
+
+        Assert.Equal(4_999_957, clientLargest);
+        Assert.Null(thrown);
+        Assert.Equal(0, left);
+        Assert.Equal(0, inTopic);
+        Assert.Equal(ErrorCode.MsgSizeTooLarge, report?.Error.Code);
+        Assert.Equal(ErrorCode.MsgSizeTooLarge, awaited.Code);
+        Assert.IsType<ProduceException<string, byte[]>>(overClient);
+        Assert.Empty(ReadAll(topic));
     }
 
     // ---- 6. an ordered relay (outbox) and a message that can never be sent -----------------------------------------
