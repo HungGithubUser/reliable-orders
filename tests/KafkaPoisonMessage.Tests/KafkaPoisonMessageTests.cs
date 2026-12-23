@@ -211,7 +211,7 @@ public sealed class KafkaPoisonMessageTests(ITestOutputHelper output) : IAsyncLi
         }
         finally
         {
-            consumer.Close();   // what `using`, a finally block or a graceful host shutdown does
+            consumer.Close();   // what a finally block or a graceful host shutdown does; `using` alone does not call Close()
         }
         return new Run(handled, errors, crash);
     }
