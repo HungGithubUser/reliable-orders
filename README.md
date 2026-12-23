@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/HungGithubUser/reliable-orders/actions/workflows/ci.yml/badge.svg)](https://github.com/HungGithubUser/reliable-orders/actions/workflows/ci.yml)
 
-A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no message is lost, a message delivered twice is applied once, and two concurrent changes do not overwrite each other. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no messaging framework, so every guarantee is visible in the code (about 1,200 lines without comments and blank lines).
+A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no message is lost, a message delivered twice is applied once, and two concurrent changes do not overwrite each other. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no messaging framework, so every guarantee is visible in the code (about 1,300 lines without comments and blank lines).
 
-- **Check it:** `dotnet test tests/Orders.Tests`. Needs Docker and the .NET 10 SDK. It starts PostgreSQL and Kafka in containers. The same job takes about 9 minutes in CI, build included.
+- **Check it:** `dotnet test tests/Orders.Tests`. Needs Docker and the .NET 10 SDK. It starts PostgreSQL and Kafka in containers. The same job takes about 14 minutes in CI, build included.
 - **Tested with:** .NET 10, Npgsql 10.0.4, Confluent.Kafka 2.16.0, PostgreSQL 17. Kafka: `confluentinc/cp-kafka:7.7.1` in the tests, `apache/kafka:3.9.1` in `docker-compose.yml`.
 - **By:** [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), .NET backend engineer.
 
@@ -51,7 +51,7 @@ curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001   # the 
 
 ### Upgrading a database that is already large
 
-The service creates missing tables, columns and indexes when it starts. On a large database, building the two cleanup indexes takes a while, and new orders wait until they are ready (about 10 s with 5 million processed ids and 1 million outbox rows on our machine). Create them before you deploy, without blocking writes:
+The service creates missing tables, columns and indexes when it starts. On a large database, building the two cleanup indexes takes a while, and new orders wait until they are ready (about 10 s in a local test with 5 million processed ids and 1 million outbox rows). Create them before you deploy, without blocking writes:
 
 ```sql
 create index concurrently if not exists outbox_published on outbox (published_at) where published_at is not null;
@@ -71,7 +71,7 @@ A trigger on `outbox` sends `NOTIFY outbox` (delivered only on commit), and the 
 | Polling every 200 ms (`Outbox:ListenForNotifications=false`) | median 106–110 ms, p95 193–198 ms |
 | LISTEN/NOTIFY (default) | median 1.1–1.3 ms, p95 1.5–1.9 ms |
 
-The cost is on the writers: PostgreSQL serializes the commits of all transactions that sent a notification (a lock held until after commit, see `PreCommit_Notify` in `async.c`), so they cannot share a disk flush. Commits a second with 8,000 single-row transactions, four runs:
+The cost is on the writers: PostgreSQL serializes the commits of all transactions that sent a notification (a lock held until after commit, see `PreCommit_Notify` in `async.c`), so they cannot share a disk flush. Commits a second with 8,000 single-row transactions, from a separate check of four runs (the benchmark in this repo does three):
 
 | Concurrent writers | Without the trigger | With the trigger |
 |---|---|---|
@@ -79,7 +79,7 @@ The cost is on the writers: PostgreSQL serializes the commits of all transaction
 | 8 | 2,148–3,245 | 912–1,282 |
 | 32 | 4,561–8,886 | 562–1,167 |
 
-With the trigger, about 1,000 commits a second was the ceiling on this disk (0.5 to 0.7 ms per flush). If your write path needs more than that, drop the trigger and poll, or read the WAL.
+With the trigger, about 1,000 commits a second was the ceiling on this disk (0.6 to 1.6 ms per flush on average). If your write path needs more than that, drop the trigger and poll, or read the WAL.
 
 The listening connection sends a keepalive every 2 s. Without one, a connection that a firewall drops silently is never noticed, and every row waits for the fallback poll from then on.
 
@@ -135,9 +135,9 @@ dotnet test tests/Orders.Tests   # this service: starts PostgreSQL and Kafka wit
 dotnet test                      # all 16 test projects: also RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator
 ```
 
-In CI the 16 projects run as parallel jobs and add up to about 52 minutes.
+In CI the 16 projects run as parallel jobs and add up to about 57 minutes.
 
-The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker and a frozen database (`PauseAsync`), messages published twice, a payload that cannot be parsed, and a message without headers. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
+The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker and a frozen database (`PauseAsync`), messages published twice, a payload that cannot be parsed, a message without headers, and a message whose statement always times out. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
 
 ## Relay throughput, measured
 
