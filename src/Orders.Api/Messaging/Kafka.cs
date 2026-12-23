@@ -203,7 +203,8 @@ public static class KafkaTopics
         using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = options.BootstrapServers }).Build();
         try
         {
-            await admin.CreateTopicsAsync([new TopicSpecification { Name = options.Topic, NumPartitions = options.Partitions, ReplicationFactor = 1 }],
+            // Replication factor -1: the cluster's own default.replication.factor. With a fixed 1, losing one broker's disk loses events.
+            await admin.CreateTopicsAsync([new TopicSpecification { Name = options.Topic, NumPartitions = options.Partitions, ReplicationFactor = -1 }],
                 new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(10) }); // the default lets an unreachable broker hold up the start for 60 s
         }
         catch (CreateTopicsException ex) when (ex.Results.All(r => r.Error.Code == ErrorCode.TopicAlreadyExists))
