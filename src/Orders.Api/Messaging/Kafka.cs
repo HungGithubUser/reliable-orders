@@ -30,6 +30,10 @@ public sealed class KafkaOptions
     /// The session timeout must not be the larger of the two.</summary>
     public int? MaxPollIntervalMs { get; set; }
     public int? SessionTimeoutMs { get; set; }
+
+    /// <summary>A message whose statements time out for this long, while the database answers other queries, is dead-lettered.
+    /// Make it longer than any migration that locks a table.</summary>
+    public TimeSpan ParkSlowMessageAfter { get; set; } = TimeSpan.FromMinutes(15);
 }
 
 public sealed record OutboxMessage(Guid Id, Guid StreamId, string Type, string Payload);

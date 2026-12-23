@@ -44,7 +44,7 @@ public class DatabaseOutageTests : IAsyncLifetime
         _app = StartApp(timeouts: ";Timeout=2;Command Timeout=2");
     }
 
-    private WebApplicationFactory<Program> StartApp(string timeouts, int? maxPollIntervalMs = null)
+    private WebApplicationFactory<Program> StartApp(string timeouts, int? maxPollIntervalMs = null, string? parkSlowMessageAfter = null)
     {
         var app = new WebApplicationFactory<Program>().WithWebHostBuilder(web =>
         {
@@ -53,6 +53,7 @@ public class DatabaseOutageTests : IAsyncLifetime
             web.UseSetting("Kafka:Topic", _options.Topic);
             web.UseSetting("Kafka:ConsumerGroup", _options.ConsumerGroup);
             web.ConfigureLogging(logging => logging.AddProvider(_consumerFailures));
+            if (parkSlowMessageAfter is not null) web.UseSetting("Kafka:ParkSlowMessageAfter", parkSlowMessageAfter);
             if (maxPollIntervalMs is { } ms)
             {
                 web.UseSetting("Kafka:MaxPollIntervalMs", ms.ToString());
@@ -159,6 +160,41 @@ public class DatabaseOutageTests : IAsyncLifetime
         }
     }
 
+    /// <summary>The database is fine, but the statement for one message always runs into statement_timeout: a bad plan, a slow
+    /// trigger. The retries also take longer than max.poll.interval.ms, as they do with the defaults (15 and 5 minutes).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // no key, so the consumer cannot recognise it by the order's open dead letter when it comes again
+    public async Task A_message_that_always_times_out_is_parked_after_a_while_and_the_partition_moves_on(bool hasKey)
+    {
+        await _app.DisposeAsync();
+        _app = StartApp(timeouts: ";Options=-c statement_timeout=1s", maxPollIntervalMs: 6000, parkSlowMessageAfter: "00:00:08");
+        var client = _app.CreateClient();
+        await using var db = Npgsql.NpgsqlDataSource.Create(_postgres.GetConnectionString());
+        await using (var cmd = db.CreateCommand("""
+            create function slow_customer() returns trigger language plpgsql as $$
+            begin
+                if new.customer_id = 'slow' then perform pg_sleep(5); end if;
+                return new;
+            end $$;
+            create trigger slow_customer before insert on order_summaries for each row execute function slow_customer();
+            """)) await cmd.ExecuteNonQueryAsync();
+
+        Guid slow = Guid.NewGuid(), next = Guid.NewGuid();
+        await ProduceOrderPlacedAsync(slow, customerId: "slow", partition: 0, hasKey);
+        await ProduceOrderPlacedAsync(next, partition: 0);
+
+        var deadline = DateTime.UtcNow.AddSeconds(90);
+        while ((await client.GetAsync($"/orders/{next}")).StatusCode != System.Net.HttpStatusCode.OK)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The order behind the slow message was not applied in 90 s");
+            await Task.Delay(500);
+        }
+        await using var parked = db.CreateCommand("select error from dead_letters where payload like $1");
+        parked.Parameters.Add(new Npgsql.NpgsqlParameter { Value = $"%{slow}%" });
+        Assert.Contains("timed out", (string?)await parked.ExecuteScalarAsync());
+    }
+
     /// <summary>The handler waits for the database and does not poll. After max.poll.interval.ms the consumer leaves the group,
     /// and the next Consume throws.</summary>
     [Fact]
@@ -211,13 +247,13 @@ public class DatabaseOutageTests : IAsyncLifetime
         public void Dispose() { }
     }
 
-    private async Task ProduceOrderPlacedAsync(Guid id)
+    private async Task ProduceOrderPlacedAsync(Guid id, string customerId = "c-1", int? partition = null, bool hasKey = true)
     {
         using var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = _options.BootstrapServers }).Build();
-        await producer.ProduceAsync(_options.Topic, new Message<string, string>
+        await producer.ProduceAsync(new TopicPartition(_options.Topic, partition ?? Partition.Any), new Message<string, string>
         {
-            Key = id.ToString(),
-            Value = EventSerializer.Serialize(new OrderPlaced(id, "c-1", 10m, DateTimeOffset.UtcNow)),
+            Key = hasKey ? id.ToString() : null!,
+            Value = EventSerializer.Serialize(new OrderPlaced(id, customerId, 10m, DateTimeOffset.UtcNow)),
             Headers = new Headers
             {
                 { MessageHeaders.MessageId, Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()) },

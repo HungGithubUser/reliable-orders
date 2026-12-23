@@ -112,6 +112,8 @@ An event over 900,000 bytes is refused before it is committed. If Kafka still re
 - **Send it after all.** Raise the topic's `max.message.bytes` or shorten the payload, then `update outbox set parked_at = null where id = '{messageId}'`. Raising Kafka's limits does not help for a message over 1,000,000 bytes: the client in this repo refuses it itself, because `KafkaPublisher` keeps the client's default `message.max.bytes`.
 - **Skip it.** `update outbox set published_at = now() where id = '{messageId}'`. The event is never sent, and the order's later rows go out. Make sure the consumers can do without it.
 
+A database outage never dead-letters a message: the consumer waits and tries again, so alert on consumer lag. The exception is a message whose own statement always times out (a bad plan, a slow trigger). If the database answers a `select 1` after every one of those timeouts for 15 minutes (`Kafka:ParkSlowMessageAfter`), the message is parked and the partition moves on. A migration that locks a table for longer than that looks the same, so set it longer than your longest one, or replay the parked messages afterwards.
+
 ## Tests
 
 ```bash

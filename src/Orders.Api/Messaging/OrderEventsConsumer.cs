@@ -100,8 +100,13 @@ public sealed class OrderEventsConsumer(
             // Otherwise a replay resolved the order's last open message since the first check: apply this one.
         }
 
+        // A message without a key is not caught above. It is parked already if parking it took longer than max.poll.interval.ms
+        // (see slowSince below): the consumer had left the group by then, so the offset was not stored and it comes again.
+        if (message.Key is null && await IsParkedAsync(messageId, ct)) return;
+
         var attempts = 0;
         var outageRetries = 0;
+        DateTime? slowSince = null; // timing out since then, although the database answers
         while (true)
         {
             try
@@ -112,9 +117,18 @@ public sealed class OrderEventsConsumer(
             }
             catch (Exception ex) when (IsTransient(ex) && !ct.IsCancellationRequested)
             {
-                // The database or network is unavailable. That is not the message's fault, so it is never
+                // The database or network is unavailable. That is not the message's fault, so it is not
                 // dead-lettered for it: wait and try again for as long as the outage lasts. The partition waits
                 // too, which is what we want while the dependency is down. Consumer lag is the alert.
+                // One case looks the same but never ends: a message whose own statement is always too slow. The database
+                // answers other queries all that time, so after a long while the message is parked like a poison message.
+                slowSince = IsTimeout(ex) && await DatabaseAnswersAsync(ct) ? slowSince ?? DateTime.UtcNow : null;
+                if (DateTime.UtcNow - slowSince > options.ParkSlowMessageAfter)
+                {
+                    log.LogError(ex, "Dead-lettering {MessageId}: it timed out for {Period} while the database answered", messageId, options.ParkSlowMessageAfter);
+                    await DeadLetterAsync(messageId, message.Key, type, message.Value, $"Its statements timed out for {options.ParkSlowMessageAfter}: {ex.Message}", ct);
+                    return;
+                }
                 outageRetries++;
                 var delay = TimeSpan.FromMilliseconds(Math.Min(200 * Math.Pow(2, Math.Min(outageRetries, 8)), 30_000));
                 log.LogWarning(ex, "Dependency unavailable while handling {MessageId}, retrying in {Delay}", messageId, delay);
@@ -145,6 +159,24 @@ public sealed class OrderEventsConsumer(
         TimeoutException => true,
         _ => ex.InnerException is { } inner && IsTransient(inner),
     };
+
+    private static bool IsTimeout(Exception ex) =>
+        ex is TimeoutException or PostgresException { SqlState: PostgresErrorCodes.QueryCanceled } || ex.InnerException is { } inner && IsTimeout(inner);
+
+    private async Task<bool> DatabaseAnswersAsync(CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = db.CreateCommand("select 1");
+            cmd.CommandTimeout = 5;
+            await cmd.ExecuteScalarAsync(ct);
+            return true;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
 
     private static bool TryReadHeaders(Headers? headers, out Guid messageId, [NotNullWhen(true)] out string? type, out string problem)
     {
@@ -178,6 +210,13 @@ public sealed class OrderEventsConsumer(
     {
         await using var cmd = db.CreateCommand("select exists (select 1 from dead_letters where entity_key = $1 and resolved_at is null)");
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(key) });
+        return (bool)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    private async Task<bool> IsParkedAsync(Guid messageId, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("select exists (select 1 from dead_letters where message_id = $1 and resolved_at is null)");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
         return (bool)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
