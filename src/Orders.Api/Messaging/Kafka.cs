@@ -146,12 +146,14 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
                 }
 
                 try { await Task.WhenAll(deliveries); }
-                catch { /* rethrown below, in batch order */ }
-                foreach (var delivery in deliveries) // first failure wins
-                {
-                    await delivery;
-                    confirmed++;
-                }
+                catch { /* rethrown below */ }
+                confirmed = deliveries.TakeWhile(d => d.IsCompletedSuccessfully).Count();
+
+                // A refusal ends the producer, and messages of other partitions then fail with other errors, often earlier
+                // in the batch. So look for a refusal anywhere: as "just an outage" the batch would be repeated forever.
+                var refusal = deliveries.FirstOrDefault(d => d.Exception?.InnerException is MessageRejectedException);
+                if (refusal is not null) await refusal;
+                foreach (var delivery in deliveries) await delivery; // otherwise the first failure wins
             });
         }
         catch (MessageRejectedException)
@@ -159,7 +161,15 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
             // The broker refuses a whole request, so messages that are small enough fail with the same error, and the
             // gapless guarantee then ends this producer. Send the rest one by one: that names the message to park.
             Rebuild();
-            foreach (var m in batch.Skip(confirmed)) await PublishAsync(m, ct);
+            try
+            {
+                foreach (var m in batch.Skip(confirmed)) await PublishAsync(m, ct);
+            }
+            catch (MessageRejectedException)
+            {
+                Rebuild(); // the refusal ended this producer too; the next batch needs a working one
+                throw;
+            }
         }
     }
 

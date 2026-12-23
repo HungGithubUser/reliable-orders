@@ -1,5 +1,6 @@
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orders.Api.Domain;
 using Orders.Api.Infrastructure;
@@ -51,11 +52,13 @@ public class OversizedEventTests(Infrastructure infra)
         var after = await InsertAsync(other, 10);
 
         using var publisher = new KafkaPublisher(options);
-        var relay = new OutboxRelay(infra.Db, publisher, NullLogger<OutboxRelay>.Instance);
+        var log = new WarningCounter();
+        var relay = new OutboxRelay(infra.Db, publisher, log);
         await relay.StartAsync(default);
         try
         {
             await WaitUntilPublishedAsync(after);
+            Assert.Equal(0, log.Warnings); // parking a row does not make the next batch fail
             Assert.Equal(2, await infra.CountAsync("select count(*) from outbox where id in ($1, $2) and published_at is null", refused, next));
             var inTopic = ReadTopic(options);
             Assert.DoesNotContain(refused, inTopic);
@@ -72,6 +75,60 @@ public class OversizedEventTests(Infrastructure infra)
         {
             await relay.StopAsync(default);
             await infra.ExecuteAsync("update outbox set published_at = now() where published_at is null");
+        }
+    }
+
+    /// <summary>The broker refuses one partition's request, and that ends the producer: messages of the other partitions fail too,
+    /// with other errors and often earlier in the batch. The relay must still find the refused row. Which error comes first
+    /// depends on timing, so this runs several times.</summary>
+    [Fact]
+    public async Task With_many_partitions_a_pipelined_relay_still_finds_the_refused_row()
+    {
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            await infra.ExecuteAsync("update outbox set published_at = now() where published_at is null");
+            var options = infra.NewKafkaOptions();
+            options.PipelinedPublish = true;
+            await CreateTopicAsync(options, maxMessageBytes: 10_000, partitions: 12);
+
+            var orders = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
+            var refused = await InsertAsync(orders[0], 50_000);
+            for (var i = 1; i < 100; i++) await InsertAsync(orders[i % orders.Length], 5_000);
+            const int heldBack = 5; // the refused row and the four later rows of its order
+
+            using var publisher = new KafkaPublisher(options);
+            var log = new WarningCounter();
+            var relay = new OutboxRelay(infra.Db, publisher, log);
+            await relay.StartAsync(default);
+            try
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(60);
+                long left;
+                while ((left = await infra.CountAsync("select count(*) from outbox where published_at is null")) != heldBack)
+                {
+                    Assert.True(DateTime.UtcNow < deadline, $"Attempt {attempt}: {left} rows unpublished after 60 s, expected {heldBack}; the relay failed {log.Warnings} times");
+                    await Task.Delay(100);
+                }
+                Assert.Equal(1, await infra.CountAsync("select count(*) from outbox where id = $1 and parked_at is not null", refused));
+                Assert.Equal(0, log.Warnings); // no pass failed on the way
+            }
+            finally
+            {
+                await relay.StopAsync(default);
+                await infra.ExecuteAsync("update outbox set published_at = now() where published_at is null");
+            }
+        }
+    }
+
+    private sealed class WarningCounter : ILogger<OutboxRelay>
+    {
+        private int _warnings;
+        public int Warnings => Volatile.Read(ref _warnings);
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? ex, Func<TState, Exception?, string> formatter)
+        {
+            if (level == LogLevel.Warning) Interlocked.Increment(ref _warnings);
         }
     }
 
@@ -92,12 +149,12 @@ public class OversizedEventTests(Infrastructure infra)
         }
     }
 
-    private static async Task CreateTopicAsync(KafkaOptions options, int maxMessageBytes)
+    private static async Task CreateTopicAsync(KafkaOptions options, int maxMessageBytes, int partitions = 1)
     {
         using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = options.BootstrapServers }).Build();
         await admin.CreateTopicsAsync([new TopicSpecification
         {
-            Name = options.Topic, NumPartitions = 1, ReplicationFactor = 1,
+            Name = options.Topic, NumPartitions = partitions, ReplicationFactor = 1,
             Configs = new Dictionary<string, string> { ["max.message.bytes"] = maxMessageBytes.ToString() },
         }]);
     }
