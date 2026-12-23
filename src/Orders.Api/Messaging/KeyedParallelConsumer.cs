@@ -14,6 +14,8 @@ namespace Orders.Api.Messaging;
 /// Rebalance: when partitions are revoked, the consumer waits for their in-flight messages (up to drainTimeout),
 /// commits what finished, and only then lets the group move them, so the next owner does not run a key's message
 /// while this instance is still running the previous one. Lost partitions (session timeout) are dropped uncommitted.
+/// Messages still queued after that, or at shutdown, are not started. A handler that is still running can overlap with
+/// the next owner.
 ///
 /// Failures: the handler owns retries and dead-lettering. An exception that escapes it stops the consumer; the failed
 /// message stays uncommitted and no later message of that key runs.
@@ -25,7 +27,8 @@ public sealed class KeyedParallelConsumer(
     int maxInFlight = 64,
     TimeSpan? drainTimeout = null,
     TimeSpan? commitInterval = null,
-    Action<IReadOnlyList<TopicPartition>>? onAssigned = null)
+    Action<IReadOnlyList<TopicPartition>>? onAssigned = null,
+    ILogger<KeyedParallelConsumer>? log = null)
 {
     private readonly object _gate = new();
     private readonly Dictionary<TopicPartition, PartitionState> _partitions = [];
@@ -34,12 +37,14 @@ public sealed class KeyedParallelConsumer(
     private readonly TimeSpan _drainTimeout = drainTimeout ?? TimeSpan.FromSeconds(30);
     private readonly TimeSpan _commitInterval = commitInterval ?? TimeSpan.FromSeconds(1);
     private volatile Exception? _failure;
+    private bool _drained;                                   // shutdown has waited already; only the consumer thread uses it
 
     private sealed class PartitionState
     {
         public readonly SortedSet<long> InFlight = [];
         public long Next = -1;          // highest dispatched offset + 1; -1 = nothing dispatched yet
         public long Committed = -1;
+        public volatile bool Released;  // revoked or lost: start nothing more
         public readonly List<Task> Tasks = [];
     }
 
@@ -86,13 +91,19 @@ public sealed class KeyedParallelConsumer(
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
+        catch (Exception ex)
+        {
+            _failure ??= ex; // Consume throws when max.poll.interval.ms is exceeded: the partitions are gone, start nothing more
+            throw;
+        }
         finally
         {
             Task[] pending;
             lock (_gate) pending = _partitions.Values.SelectMany(p => p.Tasks).ToArray();
             WaitQuietly(pending, _drainTimeout);
+            _drained = true;
             try { Commit(consumer, null); } catch (KafkaException) { }
-            consumer.Close(); // leaves the group; the revoke handler sees nothing left in flight
+            consumer.Close(); // leaves the group; the revoke handler runs, but does not wait a second time
         }
     }
 
@@ -123,7 +134,8 @@ public sealed class KeyedParallelConsumer(
         try
         {
             await previous.ConfigureAwait(false); // the same key's earlier message must finish first
-            if (_failure is not null) return;     // something failed: run nothing more, commit nothing past it
+            // Something failed, the partition is no longer ours, or we are stopping: run nothing more, commit nothing past it.
+            if (_failure is not null || state.Released || ct.IsCancellationRequested) return;
             await handle(result, ct).ConfigureAwait(false);
             lock (_gate) state.InFlight.Remove(offset);
         }
@@ -140,7 +152,15 @@ public sealed class KeyedParallelConsumer(
     private void CommitIfDue(IConsumer<string, string> consumer, ref DateTime lastCommit)
     {
         if (DateTime.UtcNow - lastCommit < _commitInterval) return;
-        Commit(consumer, null);
+        try
+        {
+            Commit(consumer, null);
+        }
+        catch (KafkaException ex) when (!ex.Error.IsFatal)
+        {
+            // Coordinator unavailable, a rebalance, evicted: nothing counts as committed, so the next tick tries again.
+            log?.LogWarning(ex, "Offset commit failed, retrying in {Interval}", _commitInterval);
+        }
         lastCommit = DateTime.UtcNow;
     }
 
@@ -174,10 +194,10 @@ public sealed class KeyedParallelConsumer(
         lock (_gate) tasks = parts.Where(_partitions.ContainsKey).SelectMany(p => _partitions[p].Tasks).ToArray();
         if (commit)
         {
-            WaitQuietly(tasks, _drainTimeout);
+            if (!_drained) WaitQuietly(tasks, _drainTimeout);
             try { Commit(consumer, parts); } catch (KafkaException) { /* the group moved on; the next owner re-reads */ }
         }
-        lock (_gate) foreach (var p in parts) _partitions.Remove(p);
+        lock (_gate) foreach (var p in parts) if (_partitions.Remove(p, out var s)) s.Released = true;
     }
 
     private static void WaitQuietly(Task[] tasks, TimeSpan timeout)

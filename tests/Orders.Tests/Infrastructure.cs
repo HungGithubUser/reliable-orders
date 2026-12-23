@@ -26,7 +26,10 @@ public sealed class Infrastructure : IAsyncLifetime
 
         if (PostgresConnectionString == "")
         {
-            _postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
+            // Testcontainers starts PostgreSQL with these three off, which makes commits cheaper than on a real server.
+            _postgres = new PostgreSqlBuilder("postgres:17-alpine")
+                .WithCommand("-c", "fsync=on", "-c", "full_page_writes=on", "-c", "synchronous_commit=on")
+                .Build();
             await _postgres.StartAsync();
             PostgresConnectionString = _postgres.GetConnectionString();
         }

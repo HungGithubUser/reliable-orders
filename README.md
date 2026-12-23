@@ -2,7 +2,11 @@
 
 [![CI](https://github.com/HungGithubUser/reliable-orders/actions/workflows/ci.yml/badge.svg)](https://github.com/HungGithubUser/reliable-orders/actions/workflows/ci.yml)
 
-A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no lost messages, no double processing, no silent overwrites. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no framework magic, so every guarantee is visible in plain code (about 1,100 lines without comments and blank lines).
+A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no message is lost, a message delivered twice is applied once, and two concurrent changes do not overwrite each other. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no messaging framework, so every guarantee is visible in the code (about 1,100 lines without comments and blank lines).
+
+- **Check it:** `dotnet test tests/Orders.Tests`. Needs Docker and the .NET 10 SDK. It starts PostgreSQL and Kafka in containers. The same job takes about 9 minutes in CI, build included.
+- **Tested with:** .NET 10, Npgsql 10.0.4, Confluent.Kafka 2.16.0, PostgreSQL 17. Kafka: `confluentinc/cp-kafka:7.7.1` in the tests, `apache/kafka:3.9.1` in `docker-compose.yml`.
+- **By:** [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), .NET backend engineer.
 
 ## The problems it solves
 
@@ -47,14 +51,24 @@ curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
 
 ## Relay latency: polling vs LISTEN/NOTIFY, measured
 
-A trigger on `outbox` sends `NOTIFY outbox` (delivered only on commit), and the relay `LISTEN`s while idle, with a 5 s fallback poll ([`OutboxRelay`](src/Orders.Api/Messaging/OutboxRelay.cs), [`RelayLatencyTests`](tests/Orders.Tests/RelayLatencyTests.cs), benchmark opt-in with `ORDERS_BENCH=1`). Same machine as above, three runs of 50 rows each:
+A trigger on `outbox` sends `NOTIFY outbox` (delivered only on commit), and the relay `LISTEN`s while idle, with a 5 s fallback poll ([`OutboxRelay`](src/Orders.Api/Messaging/OutboxRelay.cs), [`RelayLatencyTests`](tests/Orders.Tests/RelayLatencyTests.cs), benchmark opt-in with `ORDERS_BENCH=1`). Same machine as in "Relay throughput, measured" below, three runs of 50 rows each, PostgreSQL with `fsync`, `full_page_writes` and `synchronous_commit` on:
 
 | Relay waits by | Commit-to-publish latency |
 |---|---|
-| Polling every 200 ms (`Outbox:ListenForNotifications=false`) | median 99–114 ms, p95 192–201 ms |
-| LISTEN/NOTIFY (default) | median 0.6–0.7 ms, p95 1.0–1.3 ms |
+| Polling every 200 ms (`Outbox:ListenForNotifications=false`) | median 106–110 ms, p95 193–198 ms |
+| LISTEN/NOTIFY (default) | median 1.1–1.3 ms, p95 1.5–1.9 ms |
 
-The cost is on the writers: PostgreSQL serializes the commits of all transactions that sent a notification (a lock held until after commit, see `PreCommit_Notify` in `async.c`). With 8,000 single-row transactions it made no difference for 1 writer, the 8-writer runs were too noisy to call, and with 32 concurrent writers throughput dropped from 36,000–43,000 to 16,800–18,500 commits a second. If your write path is that concurrent, drop the trigger and poll, or read the WAL.
+The cost is on the writers: PostgreSQL serializes the commits of all transactions that sent a notification (a lock held until after commit, see `PreCommit_Notify` in `async.c`), so they cannot share a disk flush. Commits a second with 8,000 single-row transactions, four runs:
+
+| Concurrent writers | Without the trigger | With the trigger |
+|---|---|---|
+| 1 | 658–765 | 570–688 |
+| 8 | 2,148–3,245 | 912–1,282 |
+| 32 | 4,561–8,886 | 562–1,167 |
+
+With the trigger, about 1,000 commits a second was the ceiling on this disk (0.5 to 0.7 ms per flush). If your write path needs more than that, drop the trigger and poll, or read the WAL.
+
+The listening connection sends a keepalive every 2 s. Without one, a connection that a firewall drops silently is never noticed, and every row waits for the fallback poll from then on.
 
 ## Sequence ids are not commit order
 
@@ -67,14 +81,16 @@ The cost is on the writers: PostgreSQL serializes the commits of all transaction
 - 1,000 messages over 100 keys in **one** partition, 5 ms handler: 7.8 s with one message at a time, 0.31 s with 64 in flight (about 25x), every key still in order and never two messages of one key at once.
 - A handler that hangs on offset 10 while 11..99 finish: the committed offset stays at 10; the next instance processes 10 and re-delivers 11..99 (duplicates, never loss).
 - A second instance joins mid-work (the last 600 messages are produced only once it owns partitions; it handled 212 to 764 of 1,500 over three runs): no key ran on both at once, every key stayed in order, nothing was lost.
+- After a drain timeout, lost partitions, an exceeded `max.poll.interval.ms` or a shutdown, no queued message starts. A handler that is still running at that moment can overlap with the next owner, so handlers must still be idempotent.
+- A failed periodic commit is logged and tried again. Shutdown waits for running handlers for one drain timeout (30 s by default); set it below your host's shutdown timeout.
 
 ## Is it healthy? Health checks and metrics
 
 [`ReliabilityMonitor`](src/Orders.Api/Messaging/ReliabilityMonitor.cs) reads three numbers every 10 s: unpublished outbox rows, the age of the oldest one, and dead letters not yet replayed or skipped. They are exported as metrics (meter `Orders.Reliability`: `orders.outbox.unpublished`, `orders.outbox.oldest_unpublished_age`, `orders.dead_letters.open`) and drive the readiness check:
 
 ```bash
-curl http://localhost:<port>/health/live    # 200 while the process runs: restarting it does not fix a database or broker outage
-curl http://localhost:<port>/health/ready   # Healthy; Degraded (200) if the oldest unpublished row is over 2 min old or dead letters wait;
+curl localhost:5000/health/live    # 200 while the process runs: restarting it does not fix a database or broker outage
+curl localhost:5000/health/ready   # Healthy; Degraded (200) if the oldest unpublished row is over 2 min old or dead letters wait;
                                    # Unhealthy (503) if it is over 10 min old, or the database cannot be read
 ```
 
@@ -93,24 +109,27 @@ Replay stops at the first message that still fails (HTTP 409) and applies nothin
 ## Tests
 
 ```bash
-dotnet test        # starts real PostgreSQL and Kafka with Testcontainers
+dotnet test tests/Orders.Tests   # this service: starts PostgreSQL and Kafka with Testcontainers
+dotnet test                      # all 16 test projects: also RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator
 ```
 
-The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker (`PauseAsync`), messages published twice, a payload that cannot be parsed, and a message without headers. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
+In CI the 16 projects run as parallel jobs and add up to about 52 minutes.
+
+The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker and a frozen database (`PauseAsync`), messages published twice, a payload that cannot be parsed, and a message without headers. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
 
 ## Relay throughput, measured
 
-`RelayThroughputBenchmark` drains a backlog of 10,000 outbox rows (2,000 orders x 5 events) into a real single-broker Kafka (`acks=all`, idempotent producer). Opt-in: `ORDERS_BENCH=1 dotnet test -c Release --filter RelayThroughputBenchmark`. Two runs each, on a 16-core Windows machine (WSL 2) with Kafka and PostgreSQL in local Docker containers, so the network round trip is well under a millisecond:
+`RelayThroughputBenchmark` drains a backlog of 10,000 outbox rows (2,000 orders x 5 events) into a real single-broker Kafka (`acks=all`, idempotent producer). Opt-in: `ORDERS_BENCH=1 dotnet test tests/Orders.Tests -c Release --filter RelayThroughputBenchmark` (PowerShell: `$env:ORDERS_BENCH=1` first). Six runs each, PostgreSQL with durable settings, on a 16-core Windows machine (WSL 2) with Kafka and PostgreSQL in local Docker containers, so the network round trip is well under a millisecond:
 
 | Relay mode | linger.ms | Throughput |
 |---|---|---|
-| Sequential (await every message) | 5 (librdkafka default) | 169-176 msg/s |
-| Sequential | 0 | 3,700-4,500 msg/s |
-| Pipelined, batch 100 | 5 | 12,200-13,100 msg/s |
-| Pipelined, batch 500 | 5 | 41,200-46,100 msg/s |
+| Sequential (await every message) | 5 (librdkafka default) | 156-163 msg/s |
+| Sequential | 0 | 1,800-2,300 msg/s |
+| Pipelined, batch 100 | 5 | 5,900-8,700 msg/s |
+| Pipelined, batch 500 | 5 | 20,500-29,300 msg/s |
 
-- An awaited `ProduceAsync` waits out `linger.ms` every time, so a sequential relay with the default pays 5 ms per message. The relay now uses `linger.ms=0` when it is sequential (the default): about 20x faster, with no change to ordering.
-- Pipelining (`Kafka:PipelinedPublish=true`) queues the whole batch and then awaits every delivery report. It is 3-10x faster again, and `PipelinedRelayOrderingTests` checks that per-order order holds on a real broker. The cost: if the broker is unreachable for longer than `message.timeout.ms`, message N of an order can time out while N+1 still gets through, and N is then re-published after N+1. librdkafka's `enable.gapless.guarantee` (turned on in this mode) does not cover timeouts. Use it only when consumers tolerate that, for example by checking per-order versions.
+- An awaited `ProduceAsync` waits out `linger.ms` every time, so a sequential relay with the default pays 5 ms per message. The relay now uses `linger.ms=0` when it is sequential (the default): about 13 times faster in these runs (medians), with no change to ordering.
+- Pipelining (`Kafka:PipelinedPublish=true`) queues the whole batch and then awaits every delivery report. It is faster again: about 4 times with batches of 100 and 13 times with batches of 500 (medians), and `PipelinedRelayOrderingTests` checks that per-order order holds on a real broker. The cost: if the broker is unreachable for longer than `message.timeout.ms`, message N of an order can time out while N+1 still gets through, and N is then re-published after N+1. librdkafka's `enable.gapless.guarantee` (turned on in this mode) does not cover timeouts. Use it only when consumers tolerate that, for example by checking per-order versions.
 - On a real network the sequential numbers drop with the round trip (1 ms RTT caps it near 1,000 msg/s); pipelining is far less sensitive to it.
 
 ## Write-ups: what each test project measured
@@ -196,12 +215,12 @@ Each test project here backs one or more posts that explain the result in plain 
 
 - **At-least-once, not exactly-once.** The outbox guarantees a message is sent at least once; idempotent consumers make the duplicates harmless. That is cheaper and more portable than distributed transactions.
 - **One relay publishes at a time.** Every replica runs a relay, but a transaction-scoped advisory lock lets only one publish at a time, so two replicas cannot interleave one order's events (`RelayConcurrencyTests`). Throughput is therefore one relay's throughput; partition the outbox by stream if you outgrow it.
-- **The relay orders by an identity column, not by time.** `outbox.seq` is handed out at insert. `created_at` is the transaction start time, so rows written in one transaction share it, and the version 7 UUID in `id` is random within a millisecond: ordering by `created_at, id` relayed 18, 70 and 103 of 200 five-event appends out of order in three runs (`OutboxOrderTests`). A sequence number is not commit order across transactions, but one order's transactions queue on the unique `(stream_id, version)` before they take a number.
+- **The relay orders by an identity column, not by time.** `outbox.seq` is handed out at insert. `created_at` is the transaction start time, so rows written in one transaction share it, and the version 7 UUID in `id` is random within a millisecond: ordering by `created_at, id` relayed 18, 70 and 103 of 200 five-event appends out of order in three runs (`OutboxOrderTests`). If you write the outbox with EF Core, make `seq` the primary key: EF Core sorts the inserts of one `SaveChanges` by key, so with the message id as the key `seq` follows the ids (197 to 199 of 200 saves out of order, `OutboxRowOrderTests`). A sequence number is not commit order across transactions, but one order's transactions queue on the unique `(stream_id, version)` before they take a number.
 - **Outbox cleanup.** [`OutboxCleanup`](src/Orders.Api/Messaging/OutboxCleanup.cs) deletes rows published more than 7 days ago, 1,000 at a time, every 10 minutes. Unpublished rows are never deleted, however old: they are a reason to alert, not garbage. Processed-message ids are deleted after 14 days, longer than Kafka's default 7-day retention, so a redelivered message is still recognised.
 - **Read-your-writes.** The read model lags slightly behind commands. Clients that need their own write immediately can read the event stream or wait for the projection.
 
 ## About
 
-Built by [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), a .NET backend engineer who makes event-driven systems reliable. Available part-time for EU teams.
+Built by [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), a .NET backend engineer. Available part-time for EU teams.
 
 Want the same checks run on your own system? The [message-processing reliability review](https://hunggithubuser.github.io/reliable-backend/review.html) goes through your consumers, outbox and retries, reproduces the worst findings with failing tests, and gives you a short written report. Here is a [sample report](https://hunggithubuser.github.io/reliable-backend/sample-review.html) on this repo; all seven of its findings have since been fixed here.

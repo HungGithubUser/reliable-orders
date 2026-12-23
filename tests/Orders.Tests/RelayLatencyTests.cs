@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Orders.Api.Messaging;
@@ -44,6 +47,60 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
         await relay.StopAsync(default);
 
         Assert.False(published.ContainsKey(id));
+    }
+
+    /// <summary>
+    /// A firewall or NAT that drops an idle connection tells neither side: the socket stays open and nothing arrives on it.
+    /// The relay must notice that and listen on a new connection, not wait for the fallback poll from then on.
+    /// </summary>
+    [Fact]
+    public async Task A_listening_connection_that_is_cut_silently_is_replaced_before_the_next_poll()
+    {
+        var published = new ConcurrentDictionary<Guid, long>();
+        await infra.ExecuteAsync("update outbox set published_at = now() where published_at is null");
+        using var proxy = new ListenerCuttingProxy(infra.PostgresConnectionString);
+        await using var db = NpgsqlDataSource.Create(proxy.ConnectionString);
+        // Idle wait 30 s: without a new listening connection, a row would wait up to 30 s.
+        var relay = new OutboxRelay(db, new TimingPublisher(published), NullLogger<OutboxRelay>.Instance,
+            new OutboxRelayOptions { IdleWait = TimeSpan.FromSeconds(30) });
+        await relay.StartAsync(default);
+        try
+        {
+            await Task.Delay(500); // let it reach its idle wait
+            var before = await PublishOneAsync();
+            await Task.Delay(500);
+            Assert.Equal(1, proxy.CutListeners());
+            var afterCut = await PublishOneAsync();
+            await Task.Delay(500);
+            var recovered = await PublishOneAsync();
+            output.WriteLine($"published after: {before.TotalMilliseconds:F0} ms before the cut, {afterCut.TotalMilliseconds:F0} ms right after it, {recovered.TotalMilliseconds:F0} ms on the new connection");
+
+            Assert.True(before < TimeSpan.FromSeconds(1), "the notification arrived through the proxy");
+            Assert.True(afterCut < TimeSpan.FromSeconds(10), $"the cut was not noticed: published after {afterCut.TotalSeconds:F1} s");
+            Assert.True(recovered < TimeSpan.FromSeconds(1), "the relay is listening again");
+        }
+        finally
+        {
+            await relay.StopAsync(default);
+        }
+
+        async Task<TimeSpan> PublishOneAsync()
+        {
+            var id = Guid.NewGuid();
+            await using (var conn = await infra.Db.OpenConnectionAsync())
+            await using (var tx = await conn.BeginTransactionAsync())
+            {
+                await InsertAsync(conn, tx, id);
+                await tx.CommitAsync();
+            }
+            var committed = Stopwatch.GetTimestamp();
+            while (!published.ContainsKey(id))
+            {
+                if (Stopwatch.GetElapsedTime(committed) > TimeSpan.FromSeconds(40)) throw new TimeoutException("row was not published");
+                await Task.Delay(1);
+            }
+            return Stopwatch.GetElapsedTime(committed, published[id]);
+        }
     }
 
     /// <summary>
@@ -167,6 +224,79 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
         {
             published.TryAdd(message.Id, Stopwatch.GetTimestamp());
             return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>A TCP proxy in front of PostgreSQL that can stop forwarding on the connections that ran LISTEN, without closing them.</summary>
+    private sealed class ListenerCuttingProxy : IDisposable
+    {
+        private readonly NpgsqlConnectionStringBuilder _server;
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly ConcurrentBag<Link> _links = [];
+
+        private sealed class Link
+        {
+            public volatile bool Listens;
+            public volatile bool Cut;
+        }
+
+        public ListenerCuttingProxy(string connectionString)
+        {
+            _server = new NpgsqlConnectionStringBuilder(connectionString);
+            _listener.Start();
+            _ = AcceptAsync();
+        }
+
+        // No encryption, so the proxy can recognise LISTEN.
+        public string ConnectionString => new NpgsqlConnectionStringBuilder(_server.ConnectionString)
+        {
+            Host = "127.0.0.1", Port = ((IPEndPoint)_listener.LocalEndpoint).Port,
+            SslMode = SslMode.Disable, GssEncryptionMode = GssEncryptionMode.Disable,
+        }.ConnectionString;
+
+        /// <summary>Returns how many connections it cut.</summary>
+        public int CutListeners()
+        {
+            var listening = _links.Where(l => l.Listens && !l.Cut).ToList();
+            foreach (var link in listening) link.Cut = true;
+            return listening.Count;
+        }
+
+        public void Dispose() => _listener.Dispose();
+
+        private async Task AcceptAsync()
+        {
+            try
+            {
+                while (true)
+                {
+                    var client = await _listener.AcceptTcpClientAsync();
+                    var server = new TcpClient();
+                    await server.ConnectAsync(_server.Host!, _server.Port);
+                    var link = new Link();
+                    _links.Add(link);
+                    _ = ForwardAsync(client, server, link, fromClient: true);
+                    _ = ForwardAsync(server, client, link, fromClient: false);
+                }
+            }
+            catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { } // the test is over
+        }
+
+        private static async Task ForwardAsync(TcpClient from, TcpClient to, Link link, bool fromClient)
+        {
+            var buffer = new byte[8192];
+            try
+            {
+                int read;
+                while ((read = await from.GetStream().ReadAsync(buffer)) > 0)
+                {
+                    if (fromClient && Encoding.ASCII.GetString(buffer, 0, read).Contains("listen outbox")) link.Listens = true;
+                    if (!link.Cut) await to.GetStream().WriteAsync(buffer.AsMemory(0, read));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
+            from.Dispose();
+            to.Dispose();
         }
     }
 }

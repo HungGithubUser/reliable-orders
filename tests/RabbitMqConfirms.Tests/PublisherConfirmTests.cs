@@ -7,7 +7,8 @@ using Xunit.Abstractions;
 namespace RabbitMqConfirms.Tests;
 
 // What BasicPublishAsync tells you, with and without publisher confirms (RabbitMQ.Client 7, real broker).
-// Without confirms, a completed BasicPublishAsync only means the frame was written to the socket.
+// Without confirms, a completed BasicPublishAsync only means the frame is in the client's send queue,
+// not that it was written to the connection.
 public sealed class PublisherConfirmTests(ITestOutputHelper output) : IAsyncLifetime
 {
     readonly RabbitMqContainer _rabbit = new RabbitMqBuilder("rabbitmq:4.1-alpine").Build();

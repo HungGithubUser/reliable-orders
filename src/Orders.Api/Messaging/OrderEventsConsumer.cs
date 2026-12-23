@@ -35,6 +35,8 @@ public sealed class OrderEventsConsumer(
             // and on Close. A crash replays at most those 5 s of messages; the projector deduplicates them.
             EnableAutoCommit = true,
             EnableAutoOffsetStore = false,
+            MaxPollIntervalMs = options.MaxPollIntervalMs,
+            SessionTimeoutMs = options.SessionTimeoutMs,
         }).Build();
 
         consumer.Subscribe(options.Topic);
@@ -42,19 +44,22 @@ public sealed class OrderEventsConsumer(
         {
             while (!ct.IsCancellationRequested)
             {
-                var result = consumer.Consume(ct);
+                ConsumeResult<string, string>? result = null;
                 try
                 {
+                    result = consumer.Consume(ct); // inside the try: after an outage longer than max.poll.interval.ms it throws once, then rejoins the group
                     await HandleWithRetryAsync(result, ct);
                     consumer.StoreOffset(result);
                 }
-                catch (Exception ex) when (!ct.IsCancellationRequested)
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is not KafkaException { Error.IsFatal: true })
                 {
-                    // Last line of defence. An exception must never stop the host, and must never skip the message:
+                    // Last line of defence. An exception must never stop the host (except a fatal Kafka error: that consumer
+                    // instance cannot recover), and must never skip the message:
                     // without the Seek, the next Consume would return the following message and its stored offset would
                     // silently move past this one.
-                    log.LogError(ex, "Unexpected failure at {Position}, reading it again", result.TopicPartitionOffset);
-                    consumer.Seek(result.TopicPartitionOffset);
+                    log.LogError(ex, "Unexpected failure at {Position}, reading it again", result?.TopicPartitionOffset);
+                    try { if (result is not null) consumer.Seek(result.TopicPartitionOffset); }
+                    catch (KafkaException e) when (!e.Error.IsFatal) { } // the partition was taken away: its next owner reads from the committed offset
                     await Task.Delay(TimeSpan.FromSeconds(5), ct);
                 }
             }

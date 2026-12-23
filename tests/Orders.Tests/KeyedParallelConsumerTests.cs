@@ -3,7 +3,9 @@ using System.Diagnostics;
 using System.Text;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
+using Microsoft.Extensions.Logging;
 using Orders.Api.Messaging;
+using Testcontainers.Kafka;
 using Xunit.Abstractions;
 
 namespace Orders.Tests;
@@ -118,6 +120,207 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         output.WriteLine($"A {handledByA}, B {handledByB}: {log.Count} handled for {keys * perKey} messages ({log.Count - keys * perKey} redelivered after the rebalance)");
     }
 
+    [Fact]
+    public async Task Stopping_starts_no_later_message_of_a_key_whose_earlier_message_was_cancelled()
+    {
+        var topic = await CreateTopicAsync(partitions: 1);
+        await ProduceAsync(topic, keys: 2, perKey: 5);
+        var group = $"g-{Guid.NewGuid():N}";
+        var started = new ConcurrentQueue<(string Key, int Seq)>();
+
+        using var cts = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(Config(group), topic, async (r, ct) =>
+        {
+            started.Enqueue((r.Message.Key, int.Parse(r.Message.Value)));
+            if (r.Message is { Key: "order-0", Value: "0" }) await Task.Delay(Timeout.Infinite, ct);
+        }).RunAsync(cts.Token);
+        await WaitUntilAsync(() => started.Contains(("order-1", 4))); // the last message in the partition: all of order-0 is queued
+        await cts.CancelAsync();
+        await run;
+
+        var order0 = started.Where(m => m.Key == "order-0").Select(m => m.Seq).ToList();
+        output.WriteLine($"stopped while order-0 message 0 was running: order-0 messages started: {string.Join(", ", order0)}");
+        Assert.Equal([0], order0);
+        Assert.Equal(0, CommittedOffset(group, topic)); // the next instance gets all of them, in order
+    }
+
+    [Fact]
+    public async Task Stopping_waits_one_drain_timeout_for_a_handler_that_ignores_cancellation()
+    {
+        var topic = await CreateTopicAsync(partitions: 1);
+        await ProduceAsync(topic, keys: 1, perKey: 1);
+        var group = $"g-{Guid.NewGuid():N}";
+        var started = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+
+        using var cts = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(Config(group), topic, async (_, _) =>
+        {
+            started.TrySetResult();
+            await release.Task;
+        }, drainTimeout: TimeSpan.FromSeconds(4)).RunAsync(cts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        var clock = Stopwatch.StartNew();
+        await cts.CancelAsync();
+        await run;
+        clock.Stop();
+        release.SetResult();
+
+        output.WriteLine($"stopped after {clock.Elapsed.TotalSeconds:F1} s with a drain timeout of 4 s");
+        Assert.InRange(clock.Elapsed.TotalSeconds, 3.5, 7);
+        Assert.True(CommittedOffset(group, topic) <= 0); // the unfinished message is not committed
+    }
+
+    [Fact]
+    public async Task After_a_drain_timeout_no_queued_message_starts_while_the_new_owner_runs_its_key()
+    {
+        const int keys = 10, perKey = 30;
+        var topic = await CreateTopicAsync(partitions: 2);
+        await ProduceAsync(topic, keys, perKey);  // 1 s each, so 30 s of queued work per key when B joins
+        var group = $"g-{Guid.NewGuid():N}";
+        var started = new ConcurrentQueue<(string Instance, string Key, int Seq)>();
+        Func<ConsumeResult<string, string>, CancellationToken, Task> Handle(string instance) => async (r, ct) =>
+        {
+            started.Enqueue((instance, r.Message.Key, int.Parse(r.Message.Value)));
+            await Task.Delay(1000, ct);
+        };
+        Task Start(string instance, CancellationToken ct) => new KeyedParallelConsumer(Config(group), topic, Handle(instance),
+            maxInFlight: 2 * keys * perKey, drainTimeout: TimeSpan.FromMilliseconds(200)).RunAsync(ct);
+
+        using var cts = new CancellationTokenSource();
+        var a = Start("A", cts.Token);
+        await WaitUntilAsync(() => started.Count >= 2 * keys);
+        var b = Start("B", cts.Token);            // takes one of the two partitions
+        await WaitUntilAsync(() => started.Any(m => m.Instance == "B"));
+        await Task.Delay(4000);
+        await cts.CancelAsync();
+        await Task.WhenAll(a, b);
+
+        var log = started.ToList();
+        var movedKeys = log.Where(m => m.Instance == "B").Select(m => m.Key).Distinct().ToList();
+        var late = movedKeys.Sum(key => log.SkipWhile(m => m != log.First(x => x.Instance == "B" && x.Key == key)).Count(m => m.Instance == "A" && m.Key == key));
+        output.WriteLine($"{movedKeys.Count} keys moved to B; A started {late} more messages of those keys after B had started them");
+        Assert.Equal(0, late);
+    }
+
+    /// <summary>The broker freezes for longer than session.timeout.ms: the client gives its partitions up as lost.</summary>
+    [Fact]
+    public async Task After_the_partitions_are_lost_no_queued_message_starts()
+    {
+        await using var kafka = new KafkaBuilder("confluentinc/cp-kafka:7.7.1").Build(); // its own broker, so freezing it cannot disturb other tests
+        await kafka.StartAsync();
+        const string topic = "keyed-lost";
+        using (var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = kafka.GetBootstrapAddress() }).Build())
+            for (var seq = 0; seq < 40; seq++)
+                await producer.ProduceAsync(topic, new Message<string, string> { Key = "order-0", Value = seq.ToString() });
+
+        var config = Config("lost");
+        config.BootstrapServers = kafka.GetBootstrapAddress();
+        config.SessionTimeoutMs = 6000;
+        var started = 0;
+        using var cts = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(config, topic, async (_, ct) =>
+        {
+            Interlocked.Increment(ref started);
+            await Task.Delay(1000, ct);
+        }, commitInterval: TimeSpan.FromHours(1)).RunAsync(cts.Token); // a commit would block on the frozen broker
+        await WaitUntilAsync(() => Volatile.Read(ref started) >= 3);   // 40 s of work is queued
+
+        await kafka.PauseAsync();
+        int atLoss, later;
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(12));
+            atLoss = Volatile.Read(ref started);
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            later = Volatile.Read(ref started);
+        }
+        finally
+        {
+            await kafka.UnpauseAsync();
+        }
+        await cts.CancelAsync();
+        await run;
+
+        output.WriteLine($"messages started: {atLoss} after 12 s without the broker, {later} after 16 s");
+        Assert.Equal(atLoss, later);
+    }
+
+    /// <summary>All slots are busy for longer than max.poll.interval.ms: the partitions are lost and Consume throws, which stops the consumer.</summary>
+    [Fact]
+    public async Task When_max_poll_interval_is_exceeded_no_queued_message_starts()
+    {
+        var topic = await CreateTopicAsync(partitions: 1);
+        await ProduceAsync(topic, keys: 2, perKey: 5);
+        var config = Config($"g-{Guid.NewGuid():N}");
+        config.MaxPollIntervalMs = config.SessionTimeoutMs = 6000;
+        var started = new ConcurrentQueue<(string Key, int Seq)>();
+
+        using var cts = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(config, topic, async (r, ct) =>
+        {
+            started.Enqueue((r.Message.Key, int.Parse(r.Message.Value)));
+            if (r.Message.Value == "0") await Task.Delay(r.Message.Key == "order-0" ? 12_000 : 9_000, ct); // order-1 frees a slot first
+        }, maxInFlight: 10).RunAsync(cts.Token);
+
+        var error = await Assert.ThrowsAsync<ConsumeException>(() => run.WaitAsync(TimeSpan.FromSeconds(60)));
+        var order0 = started.Where(m => m.Key == "order-0").Select(m => m.Seq).ToList();
+        output.WriteLine($"{error.Error.Code}: order-0 messages started: {string.Join(", ", order0)}");
+        Assert.Equal(ErrorCode.Local_MaxPollExceeded, error.Error.Code);
+        Assert.Equal([0], order0);
+    }
+
+    /// <summary>
+    /// The broker refuses offset commits for a while: the offsets topic accepts no message of more than one byte. (librdkafka
+    /// retries errors such as "coordinator not available" itself; this one it returns at once.) The last offset is committed later, although no message comes after it.
+    /// </summary>
+    [Fact]
+    public async Task A_failed_periodic_commit_is_retried_and_does_not_stop_the_consumer()
+    {
+        await using var kafka = new KafkaBuilder("confluentinc/cp-kafka:7.7.1").Build(); // its own broker, so refusing commits cannot disturb other tests
+        await kafka.StartAsync();
+        const string topic = "keyed-commit";
+        using (var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = kafka.GetBootstrapAddress() }).Build())
+            for (var seq = 0; seq < 10; seq++)
+                await producer.ProduceAsync(topic, new Message<string, string> { Key = "order-0", Value = seq.ToString() });
+
+        var config = Config("commit");
+        config.BootstrapServers = kafka.GetBootstrapAddress();
+        var log = new CountingLogger();
+        var lastStarted = new TaskCompletionSource();
+        var finishLast = new TaskCompletionSource();
+        using var cts = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(config, topic, async (r, ct) =>
+        {
+            if (r.Offset.Value != 9) return;
+            lastStarted.TrySetResult();
+            await finishLast.Task.WaitAsync(ct);
+        }, commitInterval: TimeSpan.FromMilliseconds(200), log: log).RunAsync(cts.Token);
+        await lastStarted.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        await WaitUntilAsync(() => CommittedOffset("commit", topic, kafka.GetBootstrapAddress()) == 9);
+
+        await SetMaxMessageBytesAsync(1);
+        finishLast.SetResult();
+        await WaitUntilAsync(() => log.Warnings > 0 || run.IsCompleted);
+        await SetMaxMessageBytesAsync(1_048_588); // the default
+
+        output.WriteLine($"commit failures logged: {log.Warnings}, consumer {(run.IsCompleted ? "stopped: " + run.Exception?.InnerException?.Message : "still running")}");
+        Assert.False(run.IsCompleted);
+        await WaitUntilAsync(() => CommittedOffset("commit", topic, kafka.GetBootstrapAddress()) == 10);
+        await cts.CancelAsync();
+        await run;
+
+        async Task SetMaxMessageBytesAsync(int bytes)
+        {
+            using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = kafka.GetBootstrapAddress() }).Build();
+            await admin.IncrementalAlterConfigsAsync(new Dictionary<ConfigResource, List<ConfigEntry>>
+            {
+                [new ConfigResource { Type = ResourceType.Topic, Name = "__consumer_offsets" }] =
+                    [new ConfigEntry { Name = "max.message.bytes", Value = bytes.ToString(), IncrementalOperation = AlterConfigOpType.Set }],
+            });
+        }
+    }
+
     // --- helpers -------------------------------------------------------------------------------
 
     private ConsumerConfig Config(string group) => new()
@@ -176,10 +379,22 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         await Task.CompletedTask;
     }
 
-    private long CommittedOffset(string group, string topic)
+    private long CommittedOffset(string group, string topic, string? bootstrapServers = null)
     {
-        using var c = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig { BootstrapServers = infra.KafkaBootstrapServers, GroupId = group }).Build();
+        using var c = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig { BootstrapServers = bootstrapServers ?? infra.KafkaBootstrapServers, GroupId = group }).Build();
         return c.Committed([new TopicPartition(topic, 0)], TimeSpan.FromSeconds(10))[0].Offset.Value;
+    }
+
+    private sealed class CountingLogger : ILogger<KeyedParallelConsumer>
+    {
+        private int _warnings;
+        public int Warnings => Volatile.Read(ref _warnings);
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning) Interlocked.Increment(ref _warnings);
+        }
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan? timeout = null)

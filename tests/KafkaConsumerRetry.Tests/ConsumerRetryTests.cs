@@ -70,6 +70,40 @@ public sealed class ConsumerRetryTests(KafkaFixture kafka, ITestOutputHelper out
         Assert.Equal(0, m.OutOfOrder);
     }
 
+    /// <summary>
+    /// A rebalance while the partition is paused. The handler rejects order-0 version 5 until the consumer has lost all its
+    /// partitions and got them back, twice. A partition that is revoked while paused comes back paused, so without Resume in
+    /// the partitions-revoked handler it never delivers another message.
+    /// </summary>
+    [Fact]
+    public async Task A_partition_that_is_revoked_while_paused_delivers_again_when_it_comes_back()
+    {
+        var down = true;
+        await using var p = await Pipeline.StartAsync(kafka.Bootstrap, Strategy.PauseThePartition, consumers: 1,
+            (key, version) => key == FailingKey && version == FailingVersion && Volatile.Read(ref down));
+        var stream = p.ProduceStreamAsync(StreamCount, StreamEveryMs);
+        await p.WaitUntilAsync(() => p.Attempts.Any(a => !a.Ok), TimeSpan.FromSeconds(30), "the first failed attempt");
+        await p.JoinAndLeaveAsync();
+        Volatile.Write(ref down, false);
+
+        try
+        {
+            await p.WaitUntilAsync(() => stream.IsCompleted && p.Handled.Select(h => (h.Key, h.Version)).Distinct().Count() >= StreamCount,
+                TimeSpan.FromSeconds(30), "handling the whole stream");
+        }
+        catch (TimeoutException) { }   // the assertion below says which partition is stuck
+        await stream;
+
+        var perPartition = Enumerable.Range(0, Pipeline.Partitions)
+            .Select(n => p.Handled.Where(h => h.Partition == n).Select(h => (h.Key, h.Version)).Distinct().Count()).ToArray();
+        output.WriteLine($"retry> rebalance while paused: messages handled per partition: {string.Join(", ", perPartition)} of {StreamCount / Pipeline.Partitions} each; " +
+            $"attempts on the failing message: {string.Join(", ", p.Attempts.Where(a => a.Key == FailingKey && a.Version == FailingVersion).Select(a => a.Consumer))}");
+        foreach (var error in p.Errors) output.WriteLine($"retry> rebalance while paused: ERROR {error}");
+        Assert.All(perPartition, n => Assert.Equal(StreamCount / Pipeline.Partitions, n));
+        Assert.Empty(p.Errors);
+        Assert.Equal(0, Measured.From(p, FailingKey, FailingVersion).OutOfOrder);
+    }
+
     [Fact]
     public async Task A_retry_topic_stalls_nothing_and_handles_the_failed_event_after_newer_events_for_its_key()
     {

@@ -36,14 +36,27 @@ public class DatabaseOutageTests : IAsyncLifetime
             Topic = $"orders-{Guid.NewGuid():N}",
             ConsumerGroup = $"order-summaries-{Guid.NewGuid():N}",
         };
-        _app = new WebApplicationFactory<Program>().WithWebHostBuilder(web =>
+        // Short timeouts: with Npgsql's defaults (15 s to connect, 30 s per command) a query sent to a frozen database
+        // hangs through a 20 s outage and then succeeds, and the consumer never sees a failure.
+        _app = StartApp(timeouts: ";Timeout=2;Command Timeout=2");
+    }
+
+    private WebApplicationFactory<Program> StartApp(string timeouts, int? maxPollIntervalMs = null)
+    {
+        var app = new WebApplicationFactory<Program>().WithWebHostBuilder(web =>
         {
-            web.UseSetting("ConnectionStrings:Postgres", _postgres.GetConnectionString());
+            web.UseSetting("ConnectionStrings:Postgres", _postgres.GetConnectionString() + timeouts);
             web.UseSetting("Kafka:BootstrapServers", _options.BootstrapServers);
             web.UseSetting("Kafka:Topic", _options.Topic);
             web.UseSetting("Kafka:ConsumerGroup", _options.ConsumerGroup);
+            if (maxPollIntervalMs is { } ms)
+            {
+                web.UseSetting("Kafka:MaxPollIntervalMs", ms.ToString());
+                web.UseSetting("Kafka:SessionTimeoutMs", ms.ToString());
+            }
         });
-        _app.CreateClient(); // start the app
+        app.CreateClient(); // start the app
+        return app;
     }
 
     [Fact]
@@ -83,6 +96,43 @@ public class DatabaseOutageTests : IAsyncLifetime
         await using var db = Npgsql.NpgsqlDataSource.Create(_postgres.GetConnectionString());
         await using var cmd = db.CreateCommand("select count(*) from dead_letters");
         Assert.Equal(0L, (long)(await cmd.ExecuteScalarAsync())!); // an outage is not the message's fault
+    }
+
+    /// <summary>The handler waits for the database and does not poll. After max.poll.interval.ms the consumer leaves the group,
+    /// and the next Consume throws.</summary>
+    [Fact]
+    public async Task An_outage_longer_than_max_poll_interval_does_not_stop_the_service()
+    {
+        await _app.DisposeAsync();
+        _app = StartApp(timeouts: "", maxPollIntervalMs: 6000); // default timeouts: one query hangs for the whole outage
+        var client = _app.CreateClient();
+        var lifetime = _app.Services.GetRequiredService<IHostApplicationLifetime>();
+        var before = Guid.NewGuid();
+        await ProduceOrderPlacedAsync(before);
+        await WaitUntilAppliedAsync(before); // the consumer has joined the group
+
+        await _postgres.PauseAsync();
+        var during = Guid.NewGuid();
+        await ProduceOrderPlacedAsync(during);
+        await Task.Delay(TimeSpan.FromSeconds(12));
+        await _postgres.UnpauseAsync();
+
+        await WaitUntilAppliedAsync(during);
+        var after = Guid.NewGuid();
+        await ProduceOrderPlacedAsync(after);
+        await WaitUntilAppliedAsync(after); // the consumer is back in the group
+
+        async Task WaitUntilAppliedAsync(Guid id)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(45);
+            while (true)
+            {
+                Assert.False(lifetime.ApplicationStopping.IsCancellationRequested, "The service stopped because the outage was longer than max.poll.interval.ms");
+                if ((await client.GetAsync($"/orders/{id}")).StatusCode == System.Net.HttpStatusCode.OK) return;
+                Assert.True(DateTime.UtcNow < deadline, "The message was not applied");
+                await Task.Delay(500);
+            }
+        }
     }
 
     private async Task ProduceOrderPlacedAsync(Guid id)

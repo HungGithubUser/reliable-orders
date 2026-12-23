@@ -24,6 +24,7 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
 
     public const int BatchSize = 100;
     private const long RelayLockKey = 0x6F7574626F78; // "outbox"
+    private const int ListenerKeepAliveSeconds = 2; // must be shorter than the idle wait: Npgsql sends none during a shorter wait
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -61,7 +62,15 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
     {
         try
         {
-            _listener = await db.OpenConnectionAsync(ct);
+            // A firewall can drop an idle connection without telling either side; only a keepalive notices that.
+            // Not pooled: this one connection stays open as long as the relay runs.
+            await using var template = db.CreateConnection();
+            _listener = await template.CloneWithAsync(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+            {
+                KeepAlive = ListenerKeepAliveSeconds,
+                Pooling = false,
+            }.ConnectionString, ct); // the clone keeps the data source's password
+            await _listener.OpenAsync(ct);
             await using var listen = new NpgsqlCommand("listen outbox", _listener);
             await listen.ExecuteNonQueryAsync(ct);
         }

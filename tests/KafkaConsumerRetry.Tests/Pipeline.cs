@@ -76,7 +76,7 @@ public sealed class Pipeline : IAsyncDisposable
             p._workers.Add(new Worker(p, "retry-consumer", p.RetryTopic, "orders.retry", retryTopic: true, configure));
 
         var deadline = p.Clock.Elapsed + TimeSpan.FromSeconds(30);
-        while (p._workers.Any(w => w.AssignedCount == 0) || p._workers.Where(w => !w.IsRetry).Sum(w => w.AssignedCount) != Partitions)
+        while (p._workers.Any(w => w.AssignedCount == 0) || p.MainAssigned() != Partitions)
         {
             if (p.Clock.Elapsed > deadline) throw new TimeoutException("the consumers were not assigned their partitions within 30 s");
             await Task.Delay(100);
@@ -84,6 +84,22 @@ public sealed class Pipeline : IAsyncDisposable
         await Task.Delay(1000);   // let the first fetches go out before the stream starts
         return p;
     }
+
+    /// <summary>One more consumer joins the group and leaves again. Both rebalances revoke every partition of the consumers
+    /// that were there (the default assignor is not cooperative), and afterwards those consumers own all partitions again.</summary>
+    public async Task JoinAndLeaveAsync()
+    {
+        var guest = new Worker(this, "guest", Topic, "orders", retryTopic: false, configure: null);
+        try
+        {
+            await WaitUntilAsync(() => guest.AssignedCount > 0 && guest.AssignedCount + MainAssigned() == Partitions,
+                TimeSpan.FromSeconds(30), "sharing the partitions with the guest");
+        }
+        finally { await guest.StopAsync(); }
+        await WaitUntilAsync(() => MainAssigned() == Partitions, TimeSpan.FromSeconds(30), "getting the guest's partitions back");
+    }
+
+    int MainAssigned() => _workers.Where(w => !w.IsRetry).Sum(w => w.AssignedCount);
 
     /// <summary>Writes <paramref name="count"/> events, one every <paramref name="everyMs"/> ms: key order-0 … order-29 in turn,
     /// each key always on the same partition, each event with the next version number for its key and the time it was sent.</summary>
@@ -178,10 +194,12 @@ public sealed class Pipeline : IAsyncDisposable
             configure?.Invoke(config);
             _consumer = new ConsumerBuilder<string, string>(config)
                 .SetPartitionsAssignedHandler((_, partitions) => Interlocked.Add(ref _assigned, partitions.Count))
-                .SetPartitionsRevokedHandler((_, partitions) =>
+                .SetPartitionsRevokedHandler((consumer, partitions) =>
                 {
                     Interlocked.Add(ref _assigned, -partitions.Count);
-                    foreach (var tpo in partitions) _held.Remove(tpo.TopicPartition);   // runs on the poll thread, inside Consume
+                    // Runs on the poll thread, inside Consume. A partition that is revoked while paused would come back paused.
+                    foreach (var tpo in partitions)
+                        if (_held.Remove(tpo.TopicPartition)) consumer.Resume([tpo.TopicPartition]);
                 })
                 .SetErrorHandler((_, e) => Error($"error handler: {e.Code}"))
                 .Build();

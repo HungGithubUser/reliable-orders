@@ -77,6 +77,10 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
         await _http.PostAsJsonAsync($"/orders/{id}/payment", new { paymentId = "pay-1" });
         await EventuallyAsync(id, s => s.Status == "Paid");
 
+        // Applying an event twice would leave the same row behind, so the row itself cannot show it. Without the row,
+        // a second OrderPlaced that is applied creates it again.
+        await infra.ExecuteAsync("delete from order_summaries where order_id = $1", id);
+
         // Reproduce a relay that crashed after Kafka acknowledged the messages but before it marked them:
         // the rows look unpublished again, so the running relay publishes them a second time.
         await infra.ExecuteAsync("update outbox set published_at = null where stream_id = $1", id);
@@ -87,7 +91,7 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
         Assert.Equal(4, CountMessagesInTopicWithKey(id.ToString())); // Kafka really holds the duplicates
         Assert.Equal(2, await infra.CountAsync(                     // ...and each was applied once
             "select count(*) from processed_messages where message_id in (select id from outbox where stream_id = $1)", id));
-        Assert.Equal("Paid", (await GetAsync(id))!.Status);
+        Assert.Null(await GetAsync(id));                             // the second delivery changed nothing
     }
 
     [Fact]

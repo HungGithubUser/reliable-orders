@@ -25,6 +25,11 @@ public sealed class KafkaOptions
     /// null = librdkafka default when pipelined.
     /// </summary>
     public double? LingerMs { get; set; }
+
+    /// <summary>Consumer max.poll.interval.ms and session.timeout.ms; null = librdkafka default (5 minutes and 45 s).
+    /// The session timeout must not be the larger of the two.</summary>
+    public int? MaxPollIntervalMs { get; set; }
+    public int? SessionTimeoutMs { get; set; }
 }
 
 public sealed record OutboxMessage(Guid Id, Guid StreamId, string Type, string Payload);
