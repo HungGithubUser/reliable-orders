@@ -65,7 +65,7 @@ public class OversizedEventTests(Infrastructure infra)
             Assert.Equal([before, first, after], inTopic); // each once: rows confirmed before the refused one are not sent again
             Assert.DoesNotContain(next, inTopic); // it must not overtake the refused one
 
-            // The operator shortens the payload (or raises Kafka's limits) and releases the row: the order continues where it stopped.
+            // The operator shortens the payload (or raises the topic's limit) and releases the row: the order continues where it stopped.
             await infra.ExecuteAsync("update outbox set payload = '{}', parked_at = null where id = $1", refused);
             await WaitUntilPublishedAsync(next);
             inTopic = ReadTopic(options);
@@ -117,6 +117,33 @@ public class OversizedEventTests(Infrastructure infra)
                 await relay.StopAsync(default);
                 await infra.ExecuteAsync("update outbox set published_at = now() where published_at is null");
             }
+        }
+    }
+
+    [Fact]
+    public async Task Marking_a_parked_row_as_published_skips_it_and_releases_its_order()
+    {
+        var order = Guid.NewGuid();
+        var refused = await InsertAsync(order, 10);
+        var next = await InsertAsync(order, 10);
+        await infra.ExecuteAsync("update outbox set parked_at = now() where id = $1", refused);
+        await infra.ExecuteAsync("update outbox set published_at = now() where id = $1", refused); // the operator gives this event up
+
+        var publisher = new SentIds();
+        await new OutboxRelay(infra.Db, publisher, NullLogger<OutboxRelay>.Instance).PublishBatchAsync(OutboxRelay.BatchSize, default);
+        await infra.ExecuteAsync("update outbox set published_at = now() where id = $1", next); // don't leave it for other tests
+
+        Assert.Contains(next, publisher.Ids);
+        Assert.DoesNotContain(refused, publisher.Ids);
+    }
+
+    private sealed class SentIds : IMessagePublisher
+    {
+        public readonly List<Guid> Ids = [];
+        public Task PublishAsync(OutboxMessage message, CancellationToken ct)
+        {
+            Ids.Add(message.Id);
+            return Task.CompletedTask;
         }
     }
 

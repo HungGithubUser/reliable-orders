@@ -107,7 +107,10 @@ curl -X POST localhost:5000/admin/dead-letters/{orderId}/replay           # afte
 
 Replay stops at the first message that still fails (HTTP 409) and applies nothing after it, and it is safe to repeat. Protect these endpoints with your admin authorization; the sample leaves them open.
 
-An event over 900,000 bytes is refused before it is committed. If Kafka still refuses an outbox row as too large (a topic with a lower limit), the relay sets `parked_at` on it, logs an error and holds back that order's later rows; other orders keep flowing ([`OversizedEventTests`](tests/Orders.Tests/OversizedEventTests.cs)). After raising the limits, release it with `update outbox set parked_at = null where id = '{messageId}'`.
+An event over 900,000 bytes is refused before it is committed. If Kafka still refuses an outbox row as too large (a topic with a lower limit), the relay sets `parked_at` on it, logs an error and holds back that order's later rows; other orders keep flowing ([`OversizedEventTests`](tests/Orders.Tests/OversizedEventTests.cs)). The error log has the message id; `select id, park_reason from outbox where parked_at is not null and published_at is null` lists all of them. Then choose:
+
+- **Send it after all.** Raise the topic's `max.message.bytes` or shorten the payload, then `update outbox set parked_at = null where id = '{messageId}'`. Raising Kafka's limits does not help for a message over 1,000,000 bytes: the client in this repo refuses it itself, because `KafkaPublisher` keeps the client's default `message.max.bytes`.
+- **Skip it.** `update outbox set published_at = now() where id = '{messageId}'`. The event is never sent, and the order's later rows go out. Make sure the consumers can do without it.
 
 ## Tests
 

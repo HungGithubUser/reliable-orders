@@ -129,7 +129,7 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
             select id, stream_id, type, payload::text
             from outbox o
             where published_at is null
-              and not exists (select 1 from outbox p where p.stream_id = o.stream_id and p.parked_at is not null)
+              and not exists (select 1 from outbox p where p.stream_id = o.stream_id and p.parked_at is not null and p.published_at is null)
             order by seq
             limit $1
             for update skip locked

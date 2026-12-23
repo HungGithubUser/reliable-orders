@@ -25,7 +25,7 @@ public sealed class Schema(NpgsqlDataSource db)
             created_at   timestamptz not null default now(),
             published_at timestamptz null,
             seq          bigint generated always as identity,  -- the relay's order: the order the rows were inserted in
-            parked_at    timestamptz null,          -- Kafka will never accept this row; it and the order's later rows wait
+            parked_at    timestamptz null,          -- Kafka will never accept this row; it and the order's later rows wait until it is released or marked published
             park_reason  text        null
         );
         -- The relay publishes in seq order. created_at cannot be the order: now() is the transaction's start time, so
@@ -56,7 +56,7 @@ public sealed class Schema(NpgsqlDataSource db)
             end if;
         end $$;
         create index if not exists outbox_published on outbox (published_at) where published_at is not null; -- for OutboxCleanup
-        create index if not exists outbox_parked on outbox (stream_id) where parked_at is not null;
+        create index if not exists outbox_parked on outbox (stream_id) where parked_at is not null and published_at is null;
         -- Wake the relay when outbox rows commit, instead of waiting for its next poll. NOTIFY is delivered only when
         -- the inserting transaction commits (never for a rollback), and repeated notifications in one transaction
         -- collapse into one. Statement-level, so a 50-row insert sends one notification, not 50.
