@@ -28,6 +28,44 @@ public class DeadLetterReplayTests(Infrastructure infra)
     }
 
     [Fact]
+    public async Task A_message_that_a_replay_has_already_applied_cannot_be_skipped()
+    {
+        var projector = new OrderSummaryProjector(infra.Db);
+        var replayer = new DeadLetterReplayer(infra.Db, projector);
+        var order = Guid.NewGuid();
+        var (messageId, payload) = await ParkOrderPlacedAsync(order);
+        await projector.HandleAsync(messageId, nameof(OrderPlaced), payload, default); // the replay applied it and has not marked it yet
+
+        Assert.False(await replayer.SkipAsync(messageId, default)); // too late: "skipped" would not be true
+
+        await replayer.ReplayAsync(order.ToString(), default);
+        Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1 and resolution = 'replayed'", messageId));
+    }
+
+    [Fact]
+    public async Task A_message_that_is_skipped_during_a_replay_stays_recorded_as_skipped()
+    {
+        var projector = new OrderSummaryProjector(infra.Db);
+        var order = Guid.NewGuid();
+        var (messageId, _) = await ParkOrderPlacedAsync(order);
+
+        // A skip that has not committed yet: the replay still sees the message as open, then waits for its id.
+        await using var other = await infra.Db.OpenConnectionAsync();
+        await using var skip = await other.BeginTransactionAsync();
+        await using (var cmd = new NpgsqlCommand($"""
+            update dead_letters set resolved_at = now(), resolution = 'skipped' where message_id = '{messageId}';
+            insert into processed_messages (consumer, message_id) values ('{OrderSummaryProjector.ConsumerName}', '{messageId}')
+            """, other, skip)) await cmd.ExecuteNonQueryAsync();
+        var replay = new DeadLetterReplayer(infra.Db, projector).ReplayAsync(order.ToString(), default);
+        await EventuallyAsync(async () => await infra.CountAsync("select count(*) from pg_stat_activity where wait_event_type = 'Lock' and query like 'insert into processed_messages%'") == 1);
+        await skip.CommitAsync();
+
+        Assert.Equal(0, (await replay).Replayed);
+        Assert.Null(await projector.GetAsync(order, default));
+        Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1 and resolution = 'skipped'", messageId));
+    }
+
+    [Fact]
     public async Task A_message_that_arrives_while_the_last_parked_one_is_being_resolved_is_applied()
     {
         var options = infra.NewKafkaOptions();
