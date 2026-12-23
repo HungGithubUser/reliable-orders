@@ -13,7 +13,8 @@ public sealed class Schema(NpgsqlDataSource db)
         select pg_advisory_xact_lock(7426);
         -- A real upgrade does need the locks. If somebody keeps a table busy (pg_dump, a relay whose broker is down), new orders wait
         -- behind this step for at most 10 s per lock. Then the start fails, everything rolls back, and the next start tries again.
-        -- The limit does not cover building an index: that takes as long as it takes, and writes to that table wait for it.
+        -- The limit does not cover building an index, and every lock is held until the whole step ends. So once the step has changed
+        -- the outbox, new orders wait for all index builds after that, also those on other tables.
         -- It is set after the line above, because waiting there blocks nobody.
         set local lock_timeout = '10s';
         create table if not exists events (
