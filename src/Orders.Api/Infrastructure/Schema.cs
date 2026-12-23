@@ -94,6 +94,11 @@ public sealed class Schema(NpgsqlDataSource db)
 
         -- Down here on purpose: a skip locks dead_letters first and then processed_messages, so this step must do the same.
         create index if not exists processed_messages_at on processed_messages (processed_at); -- for OutboxCleanup
+        -- Older versions did not record a skipped message as processed, so a redelivery could still apply it. 21 days: see OutboxCleanup.
+        insert into processed_messages (consumer, message_id, processed_at)
+        select 'order-summaries', message_id, resolved_at from dead_letters
+        where resolution = 'skipped' and resolved_at > now() - interval '21 days'
+        on conflict do nothing;
 
         create table if not exists order_summaries (
             order_id    uuid primary key,

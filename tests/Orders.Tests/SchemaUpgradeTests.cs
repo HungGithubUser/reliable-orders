@@ -1,5 +1,7 @@
 using Npgsql;
+using Orders.Api.Domain;
 using Orders.Api.Infrastructure;
+using Orders.Api.ReadModel;
 
 namespace Orders.Tests;
 
@@ -22,6 +24,24 @@ public class SchemaUpgradeTests(Infrastructure infra)
         await tx.RollbackAsync();
 
         await schema.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>Older versions did not record a skipped message as processed.</summary>
+    [Fact]
+    public async Task A_message_skipped_before_the_upgrade_is_not_applied_when_it_is_delivered_again()
+    {
+        Guid order = Guid.NewGuid(), skipped = Guid.NewGuid();
+        await infra.ExecuteAsync("""
+            insert into dead_letters (message_id, type, payload, error, resolved_at, resolution)
+            values ($1, 'OrderPlaced', '{}', 'boom', now() - interval '2 days', 'skipped')
+            """, skipped);
+
+        await new Schema(infra.Db).EnsureAsync();
+
+        var projector = new OrderSummaryProjector(infra.Db);
+        var payload = EventSerializer.Serialize(new OrderPlaced(order, "c-1", 10m, DateTimeOffset.UtcNow));
+        Assert.False(await projector.HandleAsync(skipped, nameof(OrderPlaced), payload, default));
+        Assert.Null(await projector.GetAsync(order, default));
     }
 
     /// <summary>Skipping a parked message locks dead_letters, then processed_messages. The schema step must take them in the same order.</summary>
