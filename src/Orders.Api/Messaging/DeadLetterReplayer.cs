@@ -59,7 +59,15 @@ public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjecto
 
     /// <returns>false if there was no open parked message with this id.</returns>
     public async Task<bool> SkipAsync(Guid messageId, CancellationToken ct) =>
-        await ExecuteAsync("update dead_letters set resolved_at = now(), resolution = 'skipped' where message_id = $1 and resolved_at is null", ct, messageId) == 1;
+        // The id is recorded as processed too: otherwise a redelivery after the bug is fixed would apply the skipped message.
+        await ExecuteAsync("""
+            with skipped as (
+                update dead_letters set resolved_at = now(), resolution = 'skipped'
+                where message_id = $1 and resolved_at is null
+                returning message_id)
+            insert into processed_messages (consumer, message_id) select $2, message_id from skipped
+            on conflict (consumer, message_id) do update set processed_at = now()
+            """, ct, messageId, OrderSummaryProjector.ConsumerName) == 1;
 
     private async Task<int> ExecuteAsync(string sql, CancellationToken ct, params object[] args)
     {
