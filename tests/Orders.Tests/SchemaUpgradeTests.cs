@@ -10,10 +10,12 @@ namespace Orders.Tests;
 public class SchemaUpgradeTests(Infrastructure infra)
 {
     /// <summary>An index build on a large table takes longer than Npgsql's default of 30 s. If it timed out, everything would roll
-    /// back and the next start would fail in the same way. Here a lock makes the step slow, and the timeout is 1 s.</summary>
+    /// back and the next start would fail in the same way. Here a lock makes the step slow, and the timeout is 1 s.
+    /// Without the index there is something to upgrade: on an up-to-date database the step takes no lock.</summary>
     [Fact]
     public async Task A_schema_step_longer_than_the_command_timeout_still_finishes()
     {
+        await infra.ExecuteAsync("drop index outbox_parked");
         await using var db = NpgsqlDataSource.Create(infra.PostgresConnectionString + ";Command Timeout=1");
         await using var other = await infra.Db.OpenConnectionAsync();
         await using var tx = await other.BeginTransactionAsync();
@@ -24,6 +26,48 @@ public class SchemaUpgradeTests(Infrastructure infra)
         await tx.RollbackAsync();
 
         await schema.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>A pg_dump or a long report holds a read lock for as long as it runs, and a busy replica holds write locks. If the schema
+    /// step waited for one of them, every new order would wait behind the step.</summary>
+    [Theory]
+    [InlineData("select count(*) from dead_letters")]
+    [InlineData("lock table events, outbox, processed_messages, dead_letters, order_summaries in access share mode")]
+    [InlineData("lock table events, outbox, processed_messages, dead_letters, order_summaries in row exclusive mode")]
+    public async Task On_an_up_to_date_database_a_start_does_not_wait_for_open_transactions_and_nobody_waits_for_it(string openTransaction)
+    {
+        await using var other = await infra.Db.OpenConnectionAsync();
+        await using var tx = await other.BeginTransactionAsync();
+        await using (var hold = new NpgsqlCommand(openTransaction, other, tx)) await hold.ExecuteNonQueryAsync();
+
+        var schema = new Schema(infra.Db).EnsureAsync();
+        await Task.WhenAny(schema, Task.Delay(TimeSpan.FromSeconds(2)));
+
+        await using (var api = await infra.Db.OpenConnectionAsync())
+        await using (var order = await api.BeginTransactionAsync()) // rolled back, so no relay in another test sees the row
+        {
+            await using var insert = new NpgsqlCommand("insert into outbox (id, stream_id, type, payload) values (gen_random_uuid(), gen_random_uuid(), 'Test', '{}')", api, order);
+            insert.CommandTimeout = 5;
+            await insert.ExecuteNonQueryAsync();
+        }
+        await schema.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>A real upgrade needs its locks. It gives up after a while, so that new orders can go on, and the next start tries again.</summary>
+    [Fact]
+    public async Task An_upgrade_that_cannot_get_its_lock_fails_instead_of_blocking_new_orders()
+    {
+        await infra.ExecuteAsync("drop index dead_letters_open_by_key_hash; create index dead_letters_open_by_key on dead_letters (entity_key, parked_seq) where resolved_at is null");
+        await using var other = await infra.Db.OpenConnectionAsync();
+        await using var tx = await other.BeginTransactionAsync();
+        await using (var report = new NpgsqlCommand("select count(*) from dead_letters", other, tx)) await report.ExecuteNonQueryAsync();
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => new Schema(infra.Db).EnsureAsync().WaitAsync(TimeSpan.FromSeconds(40)));
+        Assert.Equal(PostgresErrorCodes.LockNotAvailable, error.SqlState);
+
+        await tx.RollbackAsync();
+        await new Schema(infra.Db).EnsureAsync();
+        Assert.Equal(1, await infra.CountAsync("select count(*) from pg_indexes where indexname = 'dead_letters_open_by_key_hash'"));
     }
 
     /// <summary>Older versions did not record a skipped message as processed.</summary>
@@ -44,10 +88,11 @@ public class SchemaUpgradeTests(Infrastructure infra)
         Assert.Null(await projector.GetAsync(order, default));
     }
 
-    /// <summary>Skipping a parked message locks dead_letters, then processed_messages. The schema step must take them in the same order.</summary>
+    /// <summary>Skipping a parked message locks dead_letters, then processed_messages. An upgrade must take them in the same order.</summary>
     [Fact]
     public async Task A_replica_that_starts_does_not_deadlock_with_a_skip()
     {
+        await infra.ExecuteAsync("drop index dead_letters_open_by_key_hash, processed_messages_at");
         await using var other = await infra.Db.OpenConnectionAsync();
         await using var skip = await other.BeginTransactionAsync();
         await using (var first = new NpgsqlCommand("update dead_letters set resolved_at = now() where message_id = gen_random_uuid()", other, skip))

@@ -5,8 +5,17 @@ namespace Orders.Api.Infrastructure;
 public sealed class Schema(NpgsqlDataSource db)
 {
     public const string Sql = """
+        -- This runs at every start, next to replicas that are working. A statement that waits for a table lock makes everything
+        -- behind it wait too, and even a no-op ALTER TABLE or CREATE INDEX IF NOT EXISTS takes that lock. So each step first looks
+        -- whether there is anything to do, and a start on an up-to-date database makes nobody wait.
+
         -- Several replicas (or test hosts) may start at once; CREATE OR REPLACE FUNCTION fails when run concurrently.
         select pg_advisory_xact_lock(7426);
+        -- A real upgrade does need the locks. If somebody keeps a table busy (pg_dump, a relay whose broker is down), new orders wait
+        -- behind this step for at most 10 s per lock. Then the start fails, everything rolls back, and the next start tries again.
+        -- The limit does not cover building an index: that takes as long as it takes, and writes to that table wait for it.
+        -- It is set after the line above, because waiting there blocks nobody.
+        set local lock_timeout = '10s';
         create table if not exists events (
             global_position bigserial primary key,
             stream_id       uuid        not null,
@@ -46,17 +55,23 @@ public sealed class Schema(NpgsqlDataSource db)
             end if;
         end $$;
         drop index if exists outbox_unpublished;
-        create index if not exists outbox_unpublished_seq on outbox (seq) where published_at is null;
-        -- A database created before parked_at existed. Checked first: even a no-op ALTER waits for a relay that is publishing.
         do $$
         begin
+            -- A database created before parked_at existed.
             if not exists (select 1 from information_schema.columns
                            where table_schema = current_schema() and table_name = 'outbox' and column_name = 'parked_at') then
                 alter table outbox add column parked_at timestamptz, add column park_reason text;
             end if;
+            if to_regclass('outbox_unpublished_seq') is null then
+                create index outbox_unpublished_seq on outbox (seq) where published_at is null;
+            end if;
+            if to_regclass('outbox_published') is null then -- for OutboxCleanup
+                create index outbox_published on outbox (published_at) where published_at is not null;
+            end if;
+            if to_regclass('outbox_parked') is null then
+                create index outbox_parked on outbox (stream_id) where parked_at is not null and published_at is null;
+            end if;
         end $$;
-        create index if not exists outbox_published on outbox (published_at) where published_at is not null; -- for OutboxCleanup
-        create index if not exists outbox_parked on outbox (stream_id) where parked_at is not null and published_at is null;
         -- Wake the relay when outbox rows commit, instead of waiting for its next poll. NOTIFY is delivered only when
         -- the inserting transaction commits (never for a rollback), and repeated notifications in one transaction
         -- collapse into one. Statement-level, so a 50-row insert sends one notification, not 50.
@@ -65,7 +80,12 @@ public sealed class Schema(NpgsqlDataSource db)
             perform pg_notify('outbox', '');
             return null;
         end $$;
-        create or replace trigger outbox_notify after insert on outbox for each statement execute function outbox_notify();
+        do $$
+        begin
+            if not exists (select 1 from pg_trigger where tgrelid = 'outbox'::regclass and tgname = 'outbox_notify') then
+                create trigger outbox_notify after insert on outbox for each statement execute function outbox_notify();
+            end if;
+        end $$;
 
         create table if not exists processed_messages (
             consumer     text not null,
@@ -83,17 +103,27 @@ public sealed class Schema(NpgsqlDataSource db)
         );
         -- Per-entity parking: once one message of an order is dead-lettered, the order's later messages are parked
         -- behind it (in arrival order) instead of being applied out of order. Other orders keep flowing.
-        alter table dead_letters add column if not exists entity_key  text;        -- the Kafka key (order id)
-        alter table dead_letters add column if not exists parked_seq  bigint generated always as identity;
-        alter table dead_letters add column if not exists resolved_at timestamptz; -- set when replayed or skipped
-        alter table dead_letters add column if not exists resolution  text;        -- 'replayed' | 'skipped'
-        -- A hash index, because a B-tree refuses values over about 2,700 bytes. Kafka does not limit a key, and a message that
-        -- cannot be parked blocks its partition.
-        drop index if exists dead_letters_open_by_key;
-        create index if not exists dead_letters_open_by_key_hash on dead_letters using hash (entity_key) where resolved_at is null;
-
-        -- Down here on purpose: a skip locks dead_letters first and then processed_messages, so this step must do the same.
-        create index if not exists processed_messages_at on processed_messages (processed_at); -- for OutboxCleanup
+        drop index if exists dead_letters_open_by_key; -- replaced by the hash index below
+        do $$
+        begin
+            if not exists (select 1 from information_schema.columns
+                           where table_schema = current_schema() and table_name = 'dead_letters' and column_name = 'resolution') then
+                alter table dead_letters
+                    add column entity_key  text,        -- the Kafka key (order id)
+                    add column parked_seq  bigint generated always as identity,
+                    add column resolved_at timestamptz, -- set when replayed or skipped
+                    add column resolution  text;        -- 'replayed' | 'skipped'
+            end if;
+            -- A hash index, because a B-tree refuses values over about 2,700 bytes. Kafka does not limit a key, and a message that
+            -- cannot be parked blocks its partition.
+            if to_regclass('dead_letters_open_by_key_hash') is null then
+                create index dead_letters_open_by_key_hash on dead_letters using hash (entity_key) where resolved_at is null;
+            end if;
+            -- Down here on purpose: a skip locks dead_letters first and then processed_messages, so this step must do the same.
+            if to_regclass('processed_messages_at') is null then -- for OutboxCleanup
+                create index processed_messages_at on processed_messages (processed_at);
+            end if;
+        end $$;
         -- Older versions did not record a skipped message as processed, so a redelivery could still apply it. 21 days: see OutboxCleanup.
         insert into processed_messages (consumer, message_id, processed_at)
         select 'order-summaries', message_id, resolved_at from dead_letters
@@ -111,8 +141,11 @@ public sealed class Schema(NpgsqlDataSource db)
 
     public async Task EnsureAsync(CancellationToken ct = default)
     {
-        await using var cmd = db.CreateCommand(Sql);
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await using var cmd = new NpgsqlCommand(Sql, conn, tx);
         cmd.CommandTimeout = 0; // building an index on a large table can take minutes; a timeout would undo it, at every start again
         await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
     }
 }

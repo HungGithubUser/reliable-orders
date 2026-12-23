@@ -129,6 +129,8 @@ An event over 900,000 bytes is refused before it is committed. If Kafka still re
 
 A database outage never dead-letters a message: the consumer waits and tries again, so alert on consumer lag. The exception is a message whose own statement always times out (a bad plan, a slow trigger). If the database answers a `select 1` after every one of those timeouts for 15 minutes (`Kafka:ParkSlowMessageAfter`), the message is parked and the partition moves on. A migration that locks a table for longer than that looks the same, so set it longer than your longest one, or replay the parked messages afterwards.
 
+Each start brings the schema up to date ([`Schema`](src/Orders.Api/Infrastructure/Schema.cs)). If there is something to change and a table stays busy for 10 s (a `pg_dump`, for example), the start fails instead of making new orders wait, and the next start tries again. So run the service under something that restarts it.
+
 ## Tests
 
 ```bash
