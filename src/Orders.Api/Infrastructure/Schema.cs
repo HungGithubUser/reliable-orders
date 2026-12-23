@@ -158,7 +158,8 @@ public sealed class Schema(NpgsqlDataSource db)
         // The commit goes along in the same batch. If it were a message of its own and the network dropped before it, PostgreSQL would
         // keep the transaction open, with its locks, for up to 16 minutes in a test, and all new orders would wait. After an error
         // PostgreSQL skips the rest of the batch, the commit too, and closing the connection rolls back.
-        await using var cmd = new NpgsqlCommand("begin;" + Sql + "commit;", conn);
+        // Read committed, whatever the server's default is: a start that waited for another replica must see what that one did.
+        await using var cmd = new NpgsqlCommand("begin isolation level read committed;" + Sql + "commit;", conn);
         cmd.CommandTimeout = 0; // building an index on a large table can take minutes; a timeout would undo it, at every start again
         await cmd.ExecuteNonQueryAsync(ct);
     }

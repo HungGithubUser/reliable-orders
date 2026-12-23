@@ -107,6 +107,34 @@ public class SchemaUpgradeTests(Infrastructure infra)
         await Assert.ThrowsAnyAsync<NpgsqlException>(() => schema.WaitAsync(TimeSpan.FromSeconds(30)));
     }
 
+    /// <summary>With a stricter default, a start that waited for another replica would not see the columns which that one added,
+    /// and would fail when it adds them again.</summary>
+    [Theory]
+    [InlineData("repeatable read")]
+    [InlineData("serializable")]
+    public async Task Replicas_that_start_together_on_a_new_database_all_succeed_whatever_the_default_isolation_level_is(string isolation)
+    {
+        var name = "schema_" + Guid.NewGuid().ToString("N");
+        await infra.ExecuteAsync($"create database {name}");
+        await infra.ExecuteAsync($"alter database {name} set default_transaction_isolation = '{isolation}'");
+        var connection = new NpgsqlConnectionStringBuilder(infra.PostgresConnectionString) { Database = name };
+        await using var db = NpgsqlDataSource.Create(connection);
+        await using var other = await db.OpenConnectionAsync();
+        await using var tx = await other.BeginTransactionAsync();
+        await using (var hold = new NpgsqlCommand("select pg_advisory_xact_lock(7426)", other, tx)) await hold.ExecuteNonQueryAsync();
+
+        var starts = Enumerable.Range(0, 3).Select(_ => new Schema(db).EnsureAsync()).ToArray();
+        var deadline = DateTime.UtcNow.AddSeconds(8);
+        while (await infra.CountAsync("select count(*) from pg_locks where not granted and locktype = 'advisory' and objid = 7426") < 3)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The three starts never waited together");
+            await Task.Delay(50);
+        }
+        await tx.RollbackAsync();
+
+        await Task.WhenAll(starts).WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
     /// <summary>Older versions did not record a skipped message as processed.</summary>
     [Fact]
     public async Task A_message_skipped_before_the_upgrade_is_not_applied_when_it_is_delivered_again()
