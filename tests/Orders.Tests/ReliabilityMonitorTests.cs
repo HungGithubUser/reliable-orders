@@ -16,7 +16,7 @@ namespace Orders.Tests;
 public class ReliabilityMonitorTests(Infrastructure infra)
 {
     [Fact]
-    public async Task An_outbox_row_stuck_for_15_minutes_makes_the_service_unhealthy_until_it_is_published()
+    public async Task An_outbox_row_stuck_for_15_minutes_degrades_the_service_until_it_is_published()
     {
         var monitor = NewMonitor(out _);
         var stuck = Guid.NewGuid();
@@ -25,8 +25,8 @@ public class ReliabilityMonitorTests(Infrastructure infra)
         {
             await monitor.RefreshAsync(default);
             var health = await monitor.CheckHealthAsync(new HealthCheckContext());
-            Assert.Equal(HealthStatus.Unhealthy, health.Status);
-            Assert.Contains("outbox", health.Description);
+            Assert.Equal(HealthStatus.Degraded, health.Status); // not Unhealthy: the API can still accept orders
+            Assert.Contains("Events are not leaving the service", health.Description);
             Assert.True((double)health.Data["outbox_oldest_unpublished_age_s"] >= 900);
         }
         finally

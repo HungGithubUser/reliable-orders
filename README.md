@@ -91,10 +91,10 @@ The listening connection sends a keepalive every 2 s. Without one, a connection 
 ```bash
 curl localhost:5000/health/live    # 200 while the process runs: restarting it does not fix a database or broker outage
 curl localhost:5000/health/ready   # Healthy; Degraded (200) if the oldest unpublished row is over 2 min old or dead letters wait;
-                                   # Unhealthy (503) if it is over 10 min old, or the database cannot be read
+                                   # Unhealthy (503) if the database cannot be read
 ```
 
-Thresholds are in the `Monitoring` configuration section. [`ReliabilityMonitorTests`](tests/Orders.Tests/ReliabilityMonitorTests.cs) cover a row stuck for 15 minutes, an open dead letter (health and gauge), an unreadable database, and both endpoints over HTTP.
+A broker outage never makes it 503: the API accepts orders without Kafka, also when it starts during the outage, and the outbox delivers them later ([`BrokerDownAtStartTests`](tests/Orders.Tests/BrokerDownAtStartTests.cs)). Alert on `Degraded` or on the metrics. Thresholds are in the `Monitoring` configuration section. [`ReliabilityMonitorTests`](tests/Orders.Tests/ReliabilityMonitorTests.cs) cover a row stuck for 15 minutes, an open dead letter (health and gauge), an unreadable database, and both endpoints over HTTP.
 
 ## Operating parked messages
 

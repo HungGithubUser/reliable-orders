@@ -9,8 +9,9 @@ public sealed class ReliabilityMonitorOptions
     public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(10);
     /// <summary>The oldest unpublished outbox row is older than this: the relay is slow or the broker is down.</summary>
     public TimeSpan OutboxAgeDegraded { get; set; } = TimeSpan.FromMinutes(2);
-    /// <summary>Older than this: events are not leaving the service. Page someone.</summary>
-    public TimeSpan OutboxAgeUnhealthy { get; set; } = TimeSpan.FromMinutes(10);
+    /// <summary>Older than this: events are not leaving the service. Page someone. Still only Degraded: the API accepts
+    /// orders without the broker, and Unhealthy would take every replica out of the load balancer.</summary>
+    public TimeSpan OutboxAgeStuck { get; set; } = TimeSpan.FromMinutes(10);
 }
 
 /// <summary>
@@ -79,8 +80,8 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
             ["outbox_oldest_unpublished_age_s"] = Math.Round(s.OldestUnpublishedAge.TotalSeconds),
             ["dead_letters_open"] = s.OpenDeadLetters,
         };
-        if (s.OldestUnpublishedAge > _options.OutboxAgeUnhealthy)
-            return Task.FromResult(HealthCheckResult.Unhealthy($"Events are not leaving the service: the oldest unpublished outbox row is {s.OldestUnpublishedAge.TotalMinutes:F0} min old", data: data));
+        if (s.OldestUnpublishedAge > _options.OutboxAgeStuck)
+            return Task.FromResult(HealthCheckResult.Degraded($"Events are not leaving the service: the oldest unpublished outbox row is {s.OldestUnpublishedAge.TotalMinutes:F0} min old", data: data));
 
         var problems = new List<string>();
         if (s.OldestUnpublishedAge > _options.OutboxAgeDegraded)

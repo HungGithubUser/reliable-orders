@@ -1,3 +1,5 @@
+using Confluent.Kafka;
+using Confluent.Kafka.Admin;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Npgsql;
 using Orders.Api.Application;
@@ -32,7 +34,14 @@ builder.Services.AddProblemDetails();
 var app = builder.Build();
 
 await app.Services.GetRequiredService<Schema>().EnsureAsync();
-await KafkaTopics.EnsureAsync(kafka);
+try
+{
+    await KafkaTopics.EnsureAsync(kafka);
+}
+catch (KafkaException ex) when (ex is not CreateTopicsException) // not a refusal: the broker cannot be reached
+{
+    app.Logger.LogWarning(ex, "Kafka is unavailable; starting anyway. Orders wait in the outbox, and the publisher creates the topic later");
+}
 
 app.UseExceptionHandler(errors => errors.Run(async context =>
 {
@@ -83,8 +92,8 @@ app.MapPost("/admin/dead-letters/messages/{messageId:guid}/skip", async (Guid me
     await replayer.SkipAsync(messageId, ct) ? Results.NoContent() : Results.NotFound());
 
 // Liveness only says the process runs: restarting pods does not fix a database or broker outage.
-// Readiness reports the messaging numbers: 503 when events stopped leaving the service, 200 with "Degraded" when they are late
-// or dead letters wait. Scrape the same numbers as metrics from the "Orders.Reliability" meter.
+// Readiness reports the messaging numbers: 503 when the database cannot be read, 200 with "Degraded" when events are late or
+// stopped leaving the service, or dead letters wait. Scrape the same numbers as metrics from the "Orders.Reliability" meter.
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {

@@ -68,6 +68,7 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
 {
     private readonly KafkaOptions _options;
     private IProducer<string, string> _producer;
+    private bool _topicExists;
 
     public KafkaPublisher(KafkaOptions options)
     {
@@ -165,6 +166,11 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
     // After a fatal error (e.g. the gapless guarantee tripped) the producer cannot be used again: build a new one.
     private async Task Guard(Func<Task> produce)
     {
+        if (!_topicExists) // the service may have started while the broker was down
+        {
+            await KafkaTopics.EnsureAsync(_options);
+            _topicExists = true;
+        }
         try
         {
             await produce();
@@ -197,7 +203,8 @@ public static class KafkaTopics
         using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = options.BootstrapServers }).Build();
         try
         {
-            await admin.CreateTopicsAsync([new TopicSpecification { Name = options.Topic, NumPartitions = options.Partitions, ReplicationFactor = 1 }]);
+            await admin.CreateTopicsAsync([new TopicSpecification { Name = options.Topic, NumPartitions = options.Partitions, ReplicationFactor = 1 }],
+                new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(10) }); // the default lets an unreachable broker hold up the start for 60 s
         }
         catch (CreateTopicsException ex) when (ex.Results.All(r => r.Error.Code == ErrorCode.TopicAlreadyExists))
         {
