@@ -91,11 +91,11 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
             await Task.Delay(idle, ct);
             return;
         }
-        if (_listener is null) await ListenAsync(ct); // reconnect after a dropped connection
-        if (_listener is null)
+        if (_listener is null) // reconnect after a dropped connection
         {
-            await Task.Delay(idle, ct);
-            return;
+            await ListenAsync(ct);
+            if (_listener is null) await Task.Delay(idle, ct);
+            return; // poll before waiting: a row that committed before LISTEN took effect sent no notification here
         }
         try
         {

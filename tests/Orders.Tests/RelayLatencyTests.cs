@@ -67,40 +67,80 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
         try
         {
             await Task.Delay(500); // let it reach its idle wait
-            var before = await PublishOneAsync();
-            await Task.Delay(500);
+            var before = await PublishOneAsync(published);
             Assert.Equal(1, proxy.CutListeners());
-            var afterCut = await PublishOneAsync();
+
+            // This row normally waits until the keepalive fails. If the relay was still busy with the row before it, it picks
+            // this one up at once, and the keepalive fails while the relay waits for the next.
+            var afterCut = await PublishOneAsync(published);
+            Assert.True(afterCut < TimeSpan.FromSeconds(10), $"the cut was not noticed: published after {afterCut.TotalSeconds:F1} s");
+            await WaitForListenerAsync(proxy);
             await Task.Delay(500);
-            var recovered = await PublishOneAsync();
+            var recovered = await PublishOneAsync(published);
             output.WriteLine($"published after: {before.TotalMilliseconds:F0} ms before the cut, {afterCut.TotalMilliseconds:F0} ms right after it, {recovered.TotalMilliseconds:F0} ms on the new connection");
 
             Assert.True(before < TimeSpan.FromSeconds(1), "the notification arrived through the proxy");
-            Assert.True(afterCut < TimeSpan.FromSeconds(10), $"the cut was not noticed: published after {afterCut.TotalSeconds:F1} s");
             Assert.True(recovered < TimeSpan.FromSeconds(1), "the relay is listening again");
         }
         finally
         {
             await relay.StopAsync(default);
         }
+    }
 
-        async Task<TimeSpan> PublishOneAsync()
+    /// <summary>A row that commits while the relay is reconnecting, before its new LISTEN takes effect, sends no notification to it.</summary>
+    [Fact]
+    public async Task A_row_that_commits_while_the_relay_reconnects_does_not_wait_for_the_next_poll()
+    {
+        var published = new ConcurrentDictionary<Guid, long>();
+        await infra.ExecuteAsync("update outbox set published_at = now() where published_at is null");
+        using var proxy = new ListenerCuttingProxy(infra.PostgresConnectionString);
+        await using var db = NpgsqlDataSource.Create(proxy.ConnectionString);
+        var relay = new OutboxRelay(db, new TimingPublisher(published), NullLogger<OutboxRelay>.Instance,
+            new OutboxRelayOptions { IdleWait = TimeSpan.FromSeconds(30) });
+        await relay.StartAsync(default);
+        try
         {
-            var id = Guid.NewGuid();
-            await using (var conn = await infra.Db.OpenConnectionAsync())
-            await using (var tx = await conn.BeginTransactionAsync())
-            {
-                await InsertAsync(conn, tx, id);
-                await tx.CommitAsync();
-            }
-            var committed = Stopwatch.GetTimestamp();
-            while (!published.ContainsKey(id))
-            {
-                if (Stopwatch.GetElapsedTime(committed) > TimeSpan.FromSeconds(40)) throw new TimeoutException("row was not published");
-                await Task.Delay(1);
-            }
-            return Stopwatch.GetElapsedTime(committed, published[id]);
+            await Task.Delay(500);
+            proxy.ListenDelay = TimeSpan.FromSeconds(1); // the next LISTEN takes a second to reach the server
+            Assert.Equal(1, proxy.CutListeners());
+            await WaitForListenerAsync(proxy);
+            var waited = await PublishOneAsync(published); // commits within that second
+            output.WriteLine($"published {waited.TotalMilliseconds:F0} ms after a commit during the reconnect");
+            Assert.True(waited < TimeSpan.FromSeconds(5), $"published after {waited.TotalSeconds:F1} s");
         }
+        finally
+        {
+            await relay.StopAsync(default);
+        }
+    }
+
+    private static async Task WaitForListenerAsync(ListenerCuttingProxy proxy)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15); // half the idle wait
+        while (proxy.Listeners == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the relay did not reconnect");
+            await Task.Delay(5);
+        }
+    }
+
+    private async Task<TimeSpan> PublishOneAsync(ConcurrentDictionary<Guid, long> published)
+    {
+        var id = Guid.NewGuid();
+        await using (var conn = await infra.Db.OpenConnectionAsync())
+        await using (var tx = await conn.BeginTransactionAsync())
+        {
+            await InsertAsync(conn, tx, id);
+            await tx.CommitAsync();
+        }
+        var committed = Stopwatch.GetTimestamp();
+        while (!published.ContainsKey(id))
+        {
+            if (Stopwatch.GetElapsedTime(committed) > TimeSpan.FromSeconds(40)) throw new TimeoutException("row was not published");
+            await Task.Delay(1);
+        }
+        return Stopwatch.GetElapsedTime(committed, published[id]);
     }
 
     /// <summary>
@@ -254,6 +294,12 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
             SslMode = SslMode.Disable, GssEncryptionMode = GssEncryptionMode.Disable,
         }.ConnectionString;
 
+        /// <summary>Connections that sent LISTEN and are not cut.</summary>
+        public int Listeners => _links.Count(l => l.Listens && !l.Cut);
+
+        /// <summary>How long a LISTEN is held back before it goes to the server.</summary>
+        public TimeSpan ListenDelay { get; set; }
+
         /// <summary>Returns how many connections it cut.</summary>
         public int CutListeners()
         {
@@ -282,7 +328,7 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
             catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { } // the test is over
         }
 
-        private static async Task ForwardAsync(TcpClient from, TcpClient to, Link link, bool fromClient)
+        private async Task ForwardAsync(TcpClient from, TcpClient to, Link link, bool fromClient)
         {
             var buffer = new byte[8192];
             try
@@ -290,7 +336,11 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
                 int read;
                 while ((read = await from.GetStream().ReadAsync(buffer)) > 0)
                 {
-                    if (fromClient && Encoding.ASCII.GetString(buffer, 0, read).Contains("listen outbox")) link.Listens = true;
+                    if (fromClient && Encoding.ASCII.GetString(buffer, 0, read).Contains("listen outbox"))
+                    {
+                        link.Listens = true;
+                        await Task.Delay(ListenDelay);
+                    }
                     if (!link.Cut) await to.GetStream().WriteAsync(buffer.AsMemory(0, read));
                 }
             }
