@@ -120,7 +120,7 @@ curl -X POST localhost:5000/admin/dead-letters/messages/{messageId}/skip  # a me
 curl -X POST localhost:5000/admin/dead-letters/{orderId}/replay           # after the fix: apply them in order
 ```
 
-Replay stops at the first message that still fails (HTTP 409) and applies nothing after it, and it is safe to repeat. Skip answers 404 if the message is not parked any more, or if a replay has just applied it (then replay once more to close it). Protect these endpoints with your admin authorization; the sample leaves them open.
+Replay stops at the first message that still fails (HTTP 409) and applies nothing after it, and it is safe to repeat. Skip answers 404 if the message is not parked any more, or if it turns out to be applied already (it is then closed as replayed). Protect these endpoints with your admin authorization; the sample leaves them open.
 
 An event over 900,000 bytes is refused before it is committed. If Kafka still refuses an outbox row as too large (a topic with a lower limit), the relay sets `parked_at` on it, logs an error and holds back that order's later rows; other orders keep flowing ([`OversizedEventTests`](tests/Orders.Tests/OversizedEventTests.cs)). The error log has the message id; `select id, park_reason from outbox where parked_at is not null and published_at is null` lists all of them. Then choose:
 

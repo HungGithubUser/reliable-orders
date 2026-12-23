@@ -40,9 +40,10 @@ public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjecto
             var next = (await ListOpenAsync(key, ct)).FirstOrDefault();
             if (next is null) return new ReplayResult(replayed, null, null);
 
+            bool applied;
             try
             {
-                await projector.HandleAsync(next.MessageId, next.Type, next.Payload, ct);
+                applied = await projector.HandleAsync(next.MessageId, next.Type, next.Payload, ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -53,12 +54,14 @@ public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjecto
             // Not atomic with the projection on purpose: if we crash here, the next replay applies it again, and the
             // projector's processed_messages check turns that into a no-op.
             // If somebody skipped the message in the meantime, it stays "skipped": the projector did not apply it.
-            replayed += await ExecuteAsync("update dead_letters set resolved_at = now(), resolution = 'replayed' where message_id = $1 and resolved_at is null", ct, next.MessageId);
+            // If a skip came too late, it has closed the row as replayed already; the message still counts here.
+            var closed = await ExecuteAsync("update dead_letters set resolved_at = now(), resolution = 'replayed' where message_id = $1 and resolved_at is null", ct, next.MessageId) == 1;
+            if (applied || closed) replayed++;
         }
     }
 
     /// <returns>false if there was no open parked message with this id, or if it has been applied already. In the second case it
-    /// is too late to skip it, and a replay closes it.</returns>
+    /// is too late to skip it, and it is closed as replayed. (A replay could not close it if it has no key.)</returns>
     public async Task<bool> SkipAsync(Guid messageId, CancellationToken ct)
     {
         await using var conn = await db.OpenConnectionAsync(ct);
@@ -66,11 +69,12 @@ public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjecto
         if (await ExecuteAsync(conn, "update dead_letters set resolved_at = now(), resolution = 'skipped' where message_id = $1 and resolved_at is null", ct, messageId) == 0)
             return false;
         // The id is recorded as processed too: otherwise a redelivery after the bug is fixed would apply the skipped message.
-        // If it is there already, a replay has just applied the message; the transaction rolls back on dispose.
-        if (await ExecuteAsync(conn, "insert into processed_messages (consumer, message_id) values ($1, $2) on conflict do nothing", ct, OrderSummaryProjector.ConsumerName, messageId) == 0)
-            return false;
+        // If it is there already, the message has been applied, by a replay or by another replica. Then "skipped" would not be true.
+        var skipped = await ExecuteAsync(conn, "insert into processed_messages (consumer, message_id) values ($1, $2) on conflict do nothing", ct, OrderSummaryProjector.ConsumerName, messageId) == 1;
+        if (!skipped)
+            await ExecuteAsync(conn, "update dead_letters set resolution = 'replayed' where message_id = $1", ct, messageId);
         await tx.CommitAsync(ct);
-        return true;
+        return skipped;
     }
 
     private async Task<int> ExecuteAsync(string sql, CancellationToken ct, params object[] args)

@@ -42,6 +42,23 @@ public class DeadLetterReplayTests(Infrastructure infra)
         Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1 and resolution = 'replayed'", messageId));
     }
 
+    /// <summary>One replica parks a slow message without a key while another replica applies it. A replay works by key and cannot reach
+    /// it, so the skip must close it; otherwise the service reports an open dead letter forever.</summary>
+    [Fact]
+    public async Task A_message_without_a_key_that_was_applied_anyway_is_closed_by_a_skip()
+    {
+        var projector = new OrderSummaryProjector(infra.Db);
+        var order = Guid.NewGuid();
+        var (messageId, payload) = await ParkOrderPlacedAsync(order);
+        await infra.ExecuteAsync("update dead_letters set entity_key = null where message_id = $1", messageId);
+        await projector.HandleAsync(messageId, nameof(OrderPlaced), payload, default);
+
+        Assert.False(await new DeadLetterReplayer(infra.Db, projector).SkipAsync(messageId, default)); // it was applied, not skipped
+
+        Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1 and resolution = 'replayed' and resolved_at is not null", messageId));
+        Assert.NotNull(await projector.GetAsync(order, default));
+    }
+
     [Fact]
     public async Task A_message_that_is_skipped_during_a_replay_stays_recorded_as_skipped()
     {
