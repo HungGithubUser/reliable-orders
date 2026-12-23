@@ -272,6 +272,42 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         foreach (var key in started.GroupBy(m => m.Key)) Assert.Equal([0, 1, 2, 3, 4], key.Select(m => m.Seq)); // each once, in order
     }
 
+    /// <summary>With a backlog the slots are full all the time. That alone must not pause the partitions: each pause drops what the
+    /// client has fetched ahead, and fetching it again costs more time than the handlers take.</summary>
+    [Fact]
+    public async Task A_backlog_with_a_200_ms_handler_runs_at_nearly_the_full_rate()
+    {
+        const int messages = 1280, maxInFlight = 64;
+        var topic = await CreateTopicAsync(partitions: 1);
+        using (var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = infra.KafkaBootstrapServers }).Build())
+        {
+            var value = new string('x', 1000);
+            for (var i = 0; i < 30_000; i++) // 30 MB, more than the client may fetch ahead
+                producer.Produce(topic, new Message<string, string> { Key = $"order-{i}", Value = value });
+            producer.Flush(TimeSpan.FromSeconds(30));
+        }
+        var config = Config($"g-{Guid.NewGuid():N}");
+        config.QueuedMaxMessagesKbytes = 16 * 1024; // the default is 64 MB; less keeps the backlog in this test small
+        var handled = 0;
+        var clock = new Stopwatch();
+
+        using var cts = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(config, topic, async (_, ct) =>
+        {
+            lock (clock) clock.Start(); // the first message: joining the group does not count
+            await Task.Delay(200, ct);
+            Interlocked.Increment(ref handled);
+        }, maxInFlight).RunAsync(cts.Token);
+        await WaitUntilAsync(() => Volatile.Read(ref handled) >= messages, TimeSpan.FromSeconds(90));
+        clock.Stop();
+        await cts.CancelAsync();
+        await run;
+
+        var ideal = TimeSpan.FromMilliseconds(200.0 * messages / maxInFlight);
+        output.WriteLine($"{messages} messages, {maxInFlight} slots, 200 ms each: {clock.Elapsed.TotalSeconds:F1} s, ideal {ideal.TotalSeconds:F1} s");
+        Assert.True(clock.Elapsed < 2.5 * ideal, $"{clock.Elapsed.TotalSeconds:F1} s, and {ideal.TotalSeconds:F1} s would be ideal");
+    }
+
     [Fact]
     public async Task With_all_slots_busy_it_starts_no_extra_message_and_loses_none()
     {
@@ -287,10 +323,10 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         {
             var now = Interlocked.Increment(ref running);
             lock (handled) most = Math.Max(most, now);
-            await Task.Delay(400, ct); // long enough for the consumer to pause its partitions each time
+            await Task.Delay(400, ct); // longer than pauseAfter below, so the consumer pauses its partitions each time
             Interlocked.Decrement(ref running);
             handled.Enqueue((r.Message.Key, int.Parse(r.Message.Value)));
-        }, maxInFlight).RunAsync(cts.Token);
+        }, maxInFlight, pauseAfter: TimeSpan.FromMilliseconds(100)).RunAsync(cts.Token);
         await WaitUntilAsync(() => handled.Count >= 18, TimeSpan.FromSeconds(60));
         await Task.Delay(500); // a message handled twice would show up now
         await cts.CancelAsync();

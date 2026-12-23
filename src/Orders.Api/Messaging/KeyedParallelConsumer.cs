@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Confluent.Kafka;
 
 namespace Orders.Api.Messaging;
@@ -20,9 +21,12 @@ namespace Orders.Api.Messaging;
 /// Messages still queued after that, or at shutdown, are not started. A handler that is still running can overlap with
 /// the next owner.
 ///
-/// Slow handlers: while all slots are busy the partitions are paused, but this thread keeps polling. So it notices a
-/// rebalance or a lost partition at once, and a handler may take longer than max.poll.interval.ms. The other side of that: a
-/// handler that hangs forever keeps its partition. Give handlers a timeout, and alert on consumer lag.
+/// Slow handlers: when all slots have been busy for about 5 seconds (pauseAfter), the partitions are paused and this thread
+/// polls again. So it notices a rebalance or a lost partition within about 5 seconds, and a handler may take longer than
+/// max.poll.interval.ms. The other side of that: a handler that hangs forever keeps its partition. Give handlers a timeout, and
+/// alert on consumer lag.
+/// A pause drops the messages that the client has fetched ahead (up to 64 MB), and they are fetched again after it. With a
+/// backlog and handlers that often take longer than pauseAfter, set QueuedMaxMessagesKbytes in the config to a few MB or less.
 ///
 /// Failures: the handler owns retries and dead-lettering. An exception that escapes it stops the consumer; the failed
 /// message stays uncommitted and no later message of that key runs.
@@ -34,6 +38,7 @@ public sealed class KeyedParallelConsumer(
     int maxInFlight = 64,
     TimeSpan? drainTimeout = null,
     TimeSpan? commitInterval = null,
+    TimeSpan? pauseAfter = null,
     Action<IReadOnlyList<TopicPartition>>? onAssigned = null,
     ILogger<KeyedParallelConsumer>? log = null)
 {
@@ -43,6 +48,8 @@ public sealed class KeyedParallelConsumer(
     private readonly SemaphoreSlim _slots = new(maxInFlight, maxInFlight);
     private readonly TimeSpan _drainTimeout = drainTimeout ?? TimeSpan.FromSeconds(30);
     private readonly TimeSpan _commitInterval = commitInterval ?? TimeSpan.FromSeconds(1);
+    // Must stay well below max.poll.interval.ms: until the pause, this thread does not poll.
+    private readonly TimeSpan _pauseAfter = pauseAfter ?? TimeSpan.FromMilliseconds(Math.Min(5_000, (config.MaxPollIntervalMs ?? 300_000) / 2));
     private volatile Exception? _failure;
     private bool _drained;                                   // shutdown has waited already; only the consumer thread uses it
 
@@ -80,6 +87,7 @@ public sealed class KeyedParallelConsumer(
             .Build();
         consumer.Subscribe(topic);
         var lastStore = DateTime.UtcNow;
+        var slotsFull = new Stopwatch(); // runs while no slot is free
         var paused = false;
         try
         {
@@ -87,11 +95,18 @@ public sealed class KeyedParallelConsumer(
             {
                 if (_failure is { } failure) throw new InvalidOperationException("A handler failed; stopped without committing past it", failure);
 
-                // Backpressure: at most maxInFlight messages are being handled. If no slot comes free quickly, pause the
+                // Backpressure: at most maxInFlight messages are being handled. If no slot comes free for a while, pause the
                 // partitions and call Consume anyway: only there can this thread hear that they were revoked or lost.
-                // (Not at once: a pause drops the messages the client has already fetched.)
+                // Not sooner: a pause drops the messages the client has already fetched. Pausing after 100 ms made a consumer
+                // with a backlog and a 200 ms handler five times slower.
                 if (!_slots.Wait(TimeSpan.FromMilliseconds(100), ct))
                 {
+                    slotsFull.Start();
+                    if (slotsFull.Elapsed < _pauseAfter)
+                    {
+                        StoreIfDue(consumer, ref lastStore);
+                        continue;
+                    }
                     consumer.Pause(consumer.Assignment); // each time, because a rebalance may have added a partition
                     paused = true;
                     if (consumer.Consume(TimeSpan.Zero) is { IsPartitionEOF: false } early) // from a partition added in this very call
@@ -102,6 +117,7 @@ public sealed class KeyedParallelConsumer(
                     StoreIfDue(consumer, ref lastStore);
                     continue;
                 }
+                slotsFull.Reset();
                 if (paused)
                 {
                     consumer.Resume(consumer.Assignment);
