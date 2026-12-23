@@ -98,6 +98,55 @@ public class DatabaseOutageTests : IAsyncLifetime
         Assert.Equal(0L, (long)(await cmd.ExecuteScalarAsync())!); // an outage is not the message's fault
     }
 
+    /// <summary>Here the check for earlier dead letters works, and so does writing a dead letter: only the projector's work fails.
+    /// A migration or VACUUM FULL that locks its table does that. The projector times out more often than the 5 attempts
+    /// a poison message gets, so only treating a timeout as an outage keeps this healthy message out of the dead letters.</summary>
+    [Fact]
+    public async Task An_outage_that_only_hits_the_projector_never_dead_letters_the_message()
+    {
+        const int moreThanThePoisonLimit = 6;
+        var client = _app.CreateClient();
+        await using var db = Npgsql.NpgsqlDataSource.Create(_postgres.GetConnectionString());
+        await using var migration = await db.OpenConnectionAsync();
+        await using var tableLock = await migration.BeginTransactionAsync();
+        await using (var cmd = new Npgsql.NpgsqlCommand("lock table processed_messages in access exclusive mode", migration, tableLock))
+            await cmd.ExecuteNonQueryAsync();
+
+        var id = Guid.NewGuid();
+        await ProduceOrderPlacedAsync(id);
+
+        // Each attempt is its own transaction, blocked for the 2 s command timeout: count the different ones.
+        var attempts = new HashSet<DateTime>();
+        var deadline = DateTime.UtcNow.AddSeconds(120);
+        while (attempts.Count < moreThanThePoisonLimit)
+        {
+            await using (var cmd = db.CreateCommand(
+                "select xact_start from pg_stat_activity where wait_event_type = 'Lock' and query like 'insert into processed_messages%'"))
+            await using (var reader = await cmd.ExecuteReaderAsync())
+                while (await reader.ReadAsync()) attempts.Add(reader.GetDateTime(0));
+
+            Assert.True(await CountDeadLettersAsync() == 0, $"A healthy message was dead-lettered after {attempts.Count} timed-out attempts");
+            Assert.True(DateTime.UtcNow < deadline, $"Only {attempts.Count} attempts seen");
+            await Task.Delay(100);
+        }
+
+        await tableLock.RollbackAsync(); // the migration is done
+
+        deadline = DateTime.UtcNow.AddSeconds(90);
+        while ((await client.GetAsync($"/orders/{id}")).StatusCode != System.Net.HttpStatusCode.OK)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The message was not applied after the lock was released");
+            await Task.Delay(500);
+        }
+        Assert.Equal(0L, await CountDeadLettersAsync());
+
+        async Task<long> CountDeadLettersAsync()
+        {
+            await using var cmd = db.CreateCommand("select count(*) from dead_letters");
+            return (long)(await cmd.ExecuteScalarAsync())!;
+        }
+    }
+
     /// <summary>The handler waits for the database and does not poll. After max.poll.interval.ms the consumer leaves the group,
     /// and the next Consume throws.</summary>
     [Fact]
