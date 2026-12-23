@@ -145,6 +145,7 @@ public sealed class KeyedParallelConsumer(
             lock (_gate) pending = _partitions.Values.SelectMany(p => p.Tasks).ToArray();
             WaitQuietly(pending, _drainTimeout);
             _drained = true;
+            // Close has no time limit. If the broker does not answer, it can take minutes; the host's shutdown timeout must end the process.
             consumer.Close(); // the revoke handler runs, but does not wait a second time; then the client commits and leaves the group
         }
     }
