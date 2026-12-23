@@ -101,9 +101,16 @@ public class DatabaseOutageTests : IAsyncLifetime
     /// <summary>Here the check for earlier dead letters works, and so does writing a dead letter: only the projector's work fails.
     /// A migration or VACUUM FULL that locks its table does that. The projector times out more often than the 5 attempts
     /// a poison message gets, so only treating a timeout as an outage keeps this healthy message out of the dead letters.</summary>
-    [Fact]
-    public async Task An_outage_that_only_hits_the_projector_never_dead_letters_the_message()
+    [Theory]
+    [InlineData("client")] // the 2 s command timeout
+    [InlineData("server")] // statement_timeout, which Npgsql does not call transient
+    public async Task An_outage_that_only_hits_the_projector_never_dead_letters_the_message(string timeout)
     {
+        if (timeout == "server")
+        {
+            await _app.DisposeAsync();
+            _app = StartApp(timeouts: ";Options=-c statement_timeout=2s");
+        }
         const int moreThanThePoisonLimit = 6;
         var client = _app.CreateClient();
         await using var db = Npgsql.NpgsqlDataSource.Create(_postgres.GetConnectionString());
@@ -115,7 +122,7 @@ public class DatabaseOutageTests : IAsyncLifetime
         var id = Guid.NewGuid();
         await ProduceOrderPlacedAsync(id);
 
-        // Each attempt is its own transaction, blocked for the 2 s command timeout: count the different ones.
+        // Each attempt is its own transaction, blocked for the 2 s timeout: count the different ones.
         var attempts = new HashSet<DateTime>();
         var deadline = DateTime.UtcNow.AddSeconds(120);
         while (attempts.Count < moreThanThePoisonLimit)

@@ -141,6 +141,7 @@ public sealed class OrderEventsConsumer(
     private static bool IsTransient(Exception ex) => ex switch
     {
         NpgsqlException { IsTransient: true } => true,
+        PostgresException { SqlState: PostgresErrorCodes.QueryCanceled } => true, // statement_timeout; Npgsql does not call it transient
         TimeoutException => true,
         _ => ex.InnerException is { } inner && IsTransient(inner),
     };
