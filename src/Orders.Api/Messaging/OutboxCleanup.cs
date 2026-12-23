@@ -27,12 +27,19 @@ public sealed class OutboxCleanup(NpgsqlDataSource db, ILogger<OutboxCleanup> lo
             {
                 var deleted = await DeletePublishedBeforeAsync(DateTimeOffset.UtcNow - Retention, ct);
                 if (deleted > 0) log.LogInformation("Outbox cleanup deleted {Count} published rows", deleted);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                log.LogWarning(ex, "Outbox cleanup failed; trying again on the next tick");
+            }
+            try // on its own: a failing outbox cleanup must not let this table grow without bound
+            {
                 var ids = await DeleteProcessedBeforeAsync(DateTimeOffset.UtcNow - ProcessedRetention, ct);
                 if (ids > 0) log.LogInformation("Cleanup deleted {Count} processed-message ids", ids);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                log.LogWarning(ex, "Outbox cleanup failed; trying again on the next tick");
+                log.LogWarning(ex, "Processed-message cleanup failed; trying again on the next tick");
             }
         } while (await timer.WaitForNextTickAsync(ct));
     }

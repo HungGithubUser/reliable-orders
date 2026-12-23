@@ -55,6 +55,7 @@ public sealed class Schema(NpgsqlDataSource db)
                 alter table outbox add column parked_at timestamptz, add column park_reason text;
             end if;
         end $$;
+        create index if not exists outbox_published on outbox (published_at) where published_at is not null; -- for OutboxCleanup
         create index if not exists outbox_parked on outbox (stream_id) where parked_at is not null;
         -- Wake the relay when outbox rows commit, instead of waiting for its next poll. NOTIFY is delivered only when
         -- the inserting transaction commits (never for a rollback), and repeated notifications in one transaction
@@ -72,6 +73,7 @@ public sealed class Schema(NpgsqlDataSource db)
             processed_at timestamptz not null default now(),
             primary key (consumer, message_id)
         );
+        create index if not exists processed_messages_at on processed_messages (processed_at); -- for OutboxCleanup
 
         create table if not exists dead_letters (
             message_id uuid primary key,

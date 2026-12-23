@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Orders.Api.Messaging;
 
 namespace Orders.Tests;
@@ -54,6 +55,48 @@ public class OutboxCleanupTests(Infrastructure infra)
 
         Assert.Equal(0, await infra.CountAsync("select count(*) from processed_messages where message_id = $1", old));
         Assert.Equal(1, await infra.CountAsync("select count(*) from processed_messages where message_id = $1", recent));
+    }
+
+    [Theory]
+    [InlineData("delete from outbox where published_at < now()")]
+    [InlineData("delete from processed_messages where processed_at < now()")]
+    public async Task Cleanup_finds_old_rows_through_an_index_not_by_reading_the_whole_table(string delete)
+    {
+        await using var conn = await infra.Db.OpenConnectionAsync();
+        await using (var noSeqScan = new NpgsqlCommand("set enable_seqscan = off", conn)) await noSeqScan.ExecuteNonQueryAsync(); // the test tables are small
+        await using var explain = new NpgsqlCommand($"explain {delete}", conn);
+        await using var reader = await explain.ExecuteReaderAsync();
+        var plan = "";
+        while (await reader.ReadAsync()) plan += reader.GetString(0) + "\n";
+        Assert.Contains("Index Cond", plan);
+    }
+
+    [Fact]
+    public async Task A_failing_outbox_cleanup_does_not_keep_the_processed_ids_from_being_deleted()
+    {
+        var old = Guid.NewGuid();
+        await infra.ExecuteAsync("insert into processed_messages (consumer, message_id, processed_at) values ('cleanup-test', $1, now() - interval '30 days')", old);
+        await using var other = await infra.Db.OpenConnectionAsync();
+        await using var tx = await other.BeginTransactionAsync();
+        await using (var tableLock = new NpgsqlCommand("lock table outbox in access exclusive mode", other, tx)) await tableLock.ExecuteNonQueryAsync();
+
+        await using var db = NpgsqlDataSource.Create(infra.PostgresConnectionString + ";Command Timeout=1");
+        var cleanup = new OutboxCleanup(db, NullLogger<OutboxCleanup>.Instance);
+        await cleanup.StartAsync(default);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (await infra.CountAsync("select count(*) from processed_messages where message_id = $1", old) == 1)
+            {
+                Assert.True(DateTime.UtcNow < deadline, "The outbox delete timed out, and the processed ids were never cleaned up");
+                await Task.Delay(100);
+            }
+        }
+        finally
+        {
+            await tx.RollbackAsync();
+            await cleanup.StopAsync(default);
+        }
     }
 
     private Task Insert(Guid id, DateTimeOffset created, DateTimeOffset? published) =>
