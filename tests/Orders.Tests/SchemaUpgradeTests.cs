@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using Npgsql;
 using Orders.Api.Domain;
 using Orders.Api.Infrastructure;
@@ -70,6 +72,41 @@ public class SchemaUpgradeTests(Infrastructure infra)
         Assert.Equal(1, await infra.CountAsync("select count(*) from pg_indexes where indexname = 'dead_letters_open_by_key_hash'"));
     }
 
+    /// <summary>The network drops while an upgrade runs. PostgreSQL does not notice, and finishes the step. It must not wait for a commit
+    /// that never comes: that would keep the lock on the outbox, and every new order would wait.</summary>
+    [Fact]
+    public async Task An_upgrade_whose_connection_drops_leaves_no_lock_behind()
+    {
+        await infra.ExecuteAsync("drop index outbox_published");
+        await using var network = new Network(new NpgsqlConnectionStringBuilder(infra.PostgresConnectionString));
+        await using var db = NpgsqlDataSource.Create(network.ConnectionString);
+        await using var other = await infra.Db.OpenConnectionAsync();
+        await using var tx = await other.BeginTransactionAsync();
+        await using (var hold = new NpgsqlCommand("lock table outbox in row exclusive mode", other, tx)) await hold.ExecuteNonQueryAsync();
+
+        var schema = new Schema(db).EnsureAsync();
+        var deadline = DateTime.UtcNow.AddSeconds(8); // the step gives up waiting for the lock after 10 s
+        while (await infra.CountAsync("select count(*) from pg_locks where not granted and relation = 'outbox'::regclass") == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The schema step never waited for the lock");
+            await Task.Delay(50);
+        }
+        network.Drop();
+        await tx.RollbackAsync(); // now PostgreSQL finishes the step
+
+        await using (var api = await infra.Db.OpenConnectionAsync())
+        await using (var order = await api.BeginTransactionAsync()) // rolled back, so no relay in another test sees the row
+        {
+            await using var insert = new NpgsqlCommand("insert into outbox (id, stream_id, type, payload) values (gen_random_uuid(), gen_random_uuid(), 'Test', '{}')", api, order);
+            insert.CommandTimeout = 10;
+            await insert.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(1, await infra.CountAsync("select count(*) from pg_indexes where indexname = 'outbox_published'"));
+
+        await network.DisposeAsync(); // closes the connections, so that the client hears of it and the step ends
+        await Assert.ThrowsAnyAsync<NpgsqlException>(() => schema.WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+
     /// <summary>Older versions did not record a skipped message as processed.</summary>
     [Fact]
     public async Task A_message_skipped_before_the_upgrade_is_not_applied_when_it_is_delivered_again()
@@ -110,5 +147,69 @@ public class SchemaUpgradeTests(Infrastructure infra)
             await second.ExecuteNonQueryAsync();
         await skip.CommitAsync();
         await schema.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>Forwards connections to PostgreSQL. After Drop it passes nothing on in either direction, and tells nobody.</summary>
+    private sealed class Network : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _closed = new();
+        private readonly Task _accepting;
+        private volatile bool _dropped;
+
+        public string ConnectionString { get; }
+
+        public Network(NpgsqlConnectionStringBuilder server)
+        {
+            _listener.Start();
+            _accepting = AcceptAsync(server.Host!, server.Port);
+            ConnectionString = new NpgsqlConnectionStringBuilder(server.ConnectionString)
+            {
+                Host = "127.0.0.1",
+                Port = ((IPEndPoint)_listener.LocalEndpoint).Port,
+            }.ConnectionString;
+        }
+
+        public void Drop() => _dropped = true;
+
+        private async Task AcceptAsync(string host, int port)
+        {
+            var connections = new List<Task>();
+            try
+            {
+                while (true) connections.Add(ForwardAsync(await _listener.AcceptTcpClientAsync(_closed.Token), host, port));
+            }
+            catch (OperationCanceledException) { }
+            await Task.WhenAll(connections);
+        }
+
+        private async Task ForwardAsync(TcpClient client, string host, int port)
+        {
+            using (client)
+            using (var server = new TcpClient())
+            {
+                await server.ConnectAsync(host, port, _closed.Token);
+                await Task.WhenAny(PumpAsync(client, server), PumpAsync(server, client));
+            }
+        }
+
+        private async Task PumpAsync(TcpClient from, TcpClient to)
+        {
+            var buffer = new byte[8192];
+            try
+            {
+                int read;
+                while ((read = await from.GetStream().ReadAsync(buffer, _closed.Token)) > 0)
+                    if (!_dropped) await to.GetStream().WriteAsync(buffer.AsMemory(0, read), _closed.Token);
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { } // closed
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _closed.CancelAsync();
+            _listener.Stop();
+            await _accepting;
+        }
     }
 }

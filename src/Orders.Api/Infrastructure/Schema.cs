@@ -154,10 +154,11 @@ public sealed class Schema(NpgsqlDataSource db)
             Pooling = false,
         }.ConnectionString, ct); // the clone keeps the data source's password
         await conn.OpenAsync(ct);
-        await using var tx = await conn.BeginTransactionAsync(ct);
-        await using var cmd = new NpgsqlCommand(Sql, conn, tx);
+        // The commit goes along in the same batch. If it were a message of its own and the network dropped before it, PostgreSQL would
+        // keep the transaction open, with its locks, for up to 16 minutes in a test, and all new orders would wait. After an error
+        // PostgreSQL skips the rest of the batch, the commit too, and closing the connection rolls back.
+        await using var cmd = new NpgsqlCommand("begin;" + Sql + "commit;", conn);
         cmd.CommandTimeout = 0; // building an index on a large table can take minutes; a timeout would undo it, at every start again
         await cmd.ExecuteNonQueryAsync(ct);
-        await tx.CommitAsync(ct);
     }
 }
