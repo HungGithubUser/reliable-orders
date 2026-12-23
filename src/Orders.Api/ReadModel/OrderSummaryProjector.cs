@@ -47,7 +47,10 @@ public sealed class OrderSummaryProjector(NpgsqlDataSource db)
         await using (var apply = new NpgsqlCommand(sql, conn, tx))
         {
             foreach (var arg in args) apply.Parameters.Add(new NpgsqlParameter { Value = arg });
-            await apply.ExecuteNonQueryAsync(ct);
+            var changed = await apply.ExecuteNonQueryAsync(ct);
+            // Committing here would record the event as processed although it changed nothing, and lose it.
+            if (changed == 0 && type != nameof(OrderPlaced))
+                throw new InvalidOperationException($"{type} for an order that is not in the read model");
         }
 
         await tx.CommitAsync(ct);

@@ -74,6 +74,24 @@ public class ReliabilityTests(Infrastructure infra)
         Assert.Equal(1, await infra.CountAsync("select count(*) from processed_messages where message_id = $1", messageId));
     }
 
+    [Theory]
+    [InlineData(nameof(OrderPaid))]
+    [InlineData(nameof(OrderCancelled))]
+    public async Task Projector_refuses_an_event_for_an_order_it_has_not_seen_instead_of_losing_it(string type)
+    {
+        var id = Guid.NewGuid();
+        var messageId = Guid.NewGuid();
+        OrderEvent early = type == nameof(OrderPaid)
+            ? new OrderPaid(id, "pay-1", DateTimeOffset.UtcNow)
+            : new OrderCancelled(id, "changed my mind", DateTimeOffset.UtcNow);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new OrderSummaryProjector(infra.Db).HandleAsync(messageId, type, EventSerializer.Serialize(early), default));
+
+        // Not recorded as processed: it can still be applied once OrderPlaced is there.
+        Assert.Equal(0, await infra.CountAsync("select count(*) from processed_messages where message_id = $1", messageId));
+    }
+
     private async Task DrainOutboxAsync()
     {
         await using var cmd = infra.Db.CreateCommand("update outbox set published_at = now() where published_at is null");
