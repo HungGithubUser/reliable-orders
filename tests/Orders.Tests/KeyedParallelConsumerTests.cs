@@ -204,8 +204,10 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
     }
 
     /// <summary>The broker freezes for longer than session.timeout.ms: the client gives its partitions up as lost.</summary>
-    [Fact]
-    public async Task After_the_partitions_are_lost_no_queued_message_starts()
+    [Theory]
+    [InlineData(64, 1)]  // free slots: the consumer thread is waiting for messages
+    [InlineData(4, 15)]  // no free slot, the normal state with a backlog; the running handler ends after the partitions are lost
+    public async Task After_the_partitions_are_lost_no_queued_message_starts(int maxInFlight, int handlerSeconds)
     {
         await using var kafka = new KafkaBuilder("confluentinc/cp-kafka:7.7.1").Build(); // its own broker, so freezing it cannot disturb other tests
         await kafka.StartAsync();
@@ -222,9 +224,9 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         var run = new KeyedParallelConsumer(config, topic, async (_, ct) =>
         {
             Interlocked.Increment(ref started);
-            await Task.Delay(1000, ct);
-        }).RunAsync(cts.Token); // the default commit interval: commits fall due while the broker is frozen
-        await WaitUntilAsync(() => Volatile.Read(ref started) >= 3);   // 40 s of work is queued
+            await Task.Delay(TimeSpan.FromSeconds(handlerSeconds), ct);
+        }, maxInFlight).RunAsync(cts.Token); // the default commit interval: commits fall due while the broker is frozen
+        await WaitUntilAsync(() => Volatile.Read(ref started) >= (handlerSeconds == 1 ? 3 : 1));   // at least 40 s of work is queued
 
         await kafka.PauseAsync();
         int atLoss, later;
@@ -232,7 +234,7 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         {
             await Task.Delay(TimeSpan.FromSeconds(12));
             atLoss = Volatile.Read(ref started);
-            await Task.Delay(TimeSpan.FromSeconds(4));
+            await Task.Delay(TimeSpan.FromSeconds(6));
             later = Volatile.Read(ref started);
         }
         finally
@@ -242,13 +244,13 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         await cts.CancelAsync();
         await run;
 
-        output.WriteLine($"messages started: {atLoss} after 12 s without the broker, {later} after 16 s");
+        output.WriteLine($"messages started: {atLoss} after 12 s without the broker, {later} after 18 s");
         Assert.Equal(atLoss, later);
     }
 
-    /// <summary>All slots are busy for longer than max.poll.interval.ms: the partitions are lost and Consume throws, which stops the consumer.</summary>
+    /// <summary>All slots are busy for longer than max.poll.interval.ms. The consumer keeps polling, so it keeps its partitions.</summary>
     [Fact]
-    public async Task When_max_poll_interval_is_exceeded_no_queued_message_starts()
+    public async Task Handlers_slower_than_max_poll_interval_do_not_cost_the_partitions()
     {
         var topic = await CreateTopicAsync(partitions: 1);
         await ProduceAsync(topic, keys: 2, perKey: 5);
@@ -260,14 +262,44 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         var run = new KeyedParallelConsumer(config, topic, async (r, ct) =>
         {
             started.Enqueue((r.Message.Key, int.Parse(r.Message.Value)));
-            if (r.Message.Value == "0") await Task.Delay(r.Message.Key == "order-0" ? 12_000 : 9_000, ct); // order-1 frees a slot first
-        }, maxInFlight: 10).RunAsync(cts.Token);
+            if (r.Message.Value == "0") await Task.Delay(12_000, ct);
+        }, maxInFlight: 2).RunAsync(cts.Token); // both keys' first messages take both slots
 
-        var error = await Assert.ThrowsAsync<ConsumeException>(() => run.WaitAsync(TimeSpan.FromSeconds(60)));
-        var order0 = started.Where(m => m.Key == "order-0").Select(m => m.Seq).ToList();
-        output.WriteLine($"{error.Error.Code}: order-0 messages started: {string.Join(", ", order0)}");
-        Assert.Equal(ErrorCode.Local_MaxPollExceeded, error.Error.Code);
-        Assert.Equal([0], order0);
+        await WaitUntilAsync(() => started.Count >= 10 || run.IsCompleted, TimeSpan.FromSeconds(60));
+        Assert.False(run.IsCompleted, $"The consumer stopped: {run.Exception?.InnerException?.Message}");
+        await cts.CancelAsync();
+        await run;
+        foreach (var key in started.GroupBy(m => m.Key)) Assert.Equal([0, 1, 2, 3, 4], key.Select(m => m.Seq)); // each once, in order
+    }
+
+    [Fact]
+    public async Task With_all_slots_busy_it_starts_no_extra_message_and_loses_none()
+    {
+        const int maxInFlight = 2;
+        var topic = await CreateTopicAsync(partitions: 2);
+        await ProduceAsync(topic, keys: 6, perKey: 3);
+        var group = $"g-{Guid.NewGuid():N}";
+        var handled = new ConcurrentQueue<(string Key, int Seq)>();
+        int running = 0, most = 0;
+
+        using var cts = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(Config(group), topic, async (r, ct) =>
+        {
+            var now = Interlocked.Increment(ref running);
+            lock (handled) most = Math.Max(most, now);
+            await Task.Delay(400, ct); // long enough for the consumer to pause its partitions each time
+            Interlocked.Decrement(ref running);
+            handled.Enqueue((r.Message.Key, int.Parse(r.Message.Value)));
+        }, maxInFlight).RunAsync(cts.Token);
+        await WaitUntilAsync(() => handled.Count >= 18, TimeSpan.FromSeconds(60));
+        await Task.Delay(500); // a message handled twice would show up now
+        await cts.CancelAsync();
+        await run;
+
+        Assert.Equal(maxInFlight, most);
+        Assert.Equal(18, handled.Count);
+        foreach (var key in handled.GroupBy(m => m.Key)) Assert.Equal([0, 1, 2], key.Select(m => m.Seq));
+        Assert.Equal(18, Math.Max(0, CommittedOffset(group, topic, partition: 0)) + Math.Max(0, CommittedOffset(group, topic, partition: 1)));
     }
 
     /// <summary>
@@ -379,10 +411,10 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         await Task.CompletedTask;
     }
 
-    private long CommittedOffset(string group, string topic, string? bootstrapServers = null)
+    private long CommittedOffset(string group, string topic, string? bootstrapServers = null, int partition = 0)
     {
         using var c = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig { BootstrapServers = bootstrapServers ?? infra.KafkaBootstrapServers, GroupId = group }).Build();
-        return c.Committed([new TopicPartition(topic, 0)], TimeSpan.FromSeconds(10))[0].Offset.Value;
+        return c.Committed([new TopicPartition(topic, partition)], TimeSpan.FromSeconds(10))[0].Offset.Value;
     }
 
     private sealed class CountingLogger : ILogger<KeyedParallelConsumer>

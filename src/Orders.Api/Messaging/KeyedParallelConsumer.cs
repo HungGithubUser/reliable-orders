@@ -20,6 +20,10 @@ namespace Orders.Api.Messaging;
 /// Messages still queued after that, or at shutdown, are not started. A handler that is still running can overlap with
 /// the next owner.
 ///
+/// Slow handlers: while all slots are busy the partitions are paused, but this thread keeps polling. So it notices a
+/// rebalance or a lost partition at once, and a handler may take longer than max.poll.interval.ms. The other side of that: a
+/// handler that hangs forever keeps its partition. Give handlers a timeout, and alert on consumer lag.
+///
 /// Failures: the handler owns retries and dead-lettering. An exception that escapes it stops the consumer; the failed
 /// message stays uncommitted and no later message of that key runs.
 /// </summary>
@@ -76,19 +80,32 @@ public sealed class KeyedParallelConsumer(
             .Build();
         consumer.Subscribe(topic);
         var lastStore = DateTime.UtcNow;
+        var paused = false;
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 if (_failure is { } failure) throw new InvalidOperationException("A handler failed; stopped without committing past it", failure);
 
-                // Backpressure: at most maxInFlight messages are being handled. While all slots are busy we stop
-                // fetching (rebalance callbacks then wait too, which is fine for short stalls; max.poll.interval.ms
-                // is the hard limit).
+                // Backpressure: at most maxInFlight messages are being handled. If no slot comes free quickly, pause the
+                // partitions and call Consume anyway: only there can this thread hear that they were revoked or lost.
+                // (Not at once: a pause drops the messages the client has already fetched.)
                 if (!_slots.Wait(TimeSpan.FromMilliseconds(100), ct))
                 {
+                    consumer.Pause(consumer.Assignment); // each time, because a rebalance may have added a partition
+                    paused = true;
+                    if (consumer.Consume(TimeSpan.Zero) is { IsPartitionEOF: false } early) // from a partition added in this very call
+                    {
+                        _slots.Wait(ct);
+                        Dispatch(early, ct);
+                    }
                     StoreIfDue(consumer, ref lastStore);
                     continue;
+                }
+                if (paused)
+                {
+                    consumer.Resume(consumer.Assignment);
+                    paused = false;
                 }
 
                 var result = consumer.Consume(TimeSpan.FromMilliseconds(100));
@@ -103,7 +120,7 @@ public sealed class KeyedParallelConsumer(
         }
         catch (Exception ex)
         {
-            _failure ??= ex; // Consume throws when max.poll.interval.ms is exceeded: the partitions are gone, start nothing more
+            _failure ??= ex; // a fatal Kafka error, for example: start nothing more
             throw;
         }
         finally
