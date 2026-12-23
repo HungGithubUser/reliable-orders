@@ -32,7 +32,8 @@ public sealed class KafkaOptions
     public int? SessionTimeoutMs { get; set; }
 
     /// <summary>A message whose statements time out for this long, while the database answers other queries, is dead-lettered.
-    /// Make it longer than any migration that locks a table.</summary>
+    /// Make it longer than any migration that locks a table. "Answers other queries" is one select 1 after each timeout. An overloaded
+    /// database can answer that too, and then healthy messages are parked: one per partition in this time.</summary>
     public TimeSpan ParkSlowMessageAfter { get; set; } = TimeSpan.FromMinutes(15);
 }
 
