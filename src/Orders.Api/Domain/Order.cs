@@ -12,14 +12,14 @@ public sealed record OrderCancelled(Guid OrderId, string Reason, DateTimeOffset 
 public enum OrderStatus { None, Placed, Paid, Cancelled }
 
 // Current state is a left fold over the events of one stream.
-public sealed record OrderState(OrderStatus Status, string? CustomerId, decimal Amount)
+public sealed record OrderState(OrderStatus Status, string? CustomerId, decimal Amount, string? PaymentId = null)
 {
     public static readonly OrderState Initial = new(OrderStatus.None, null, 0m);
 
     public OrderState Apply(OrderEvent e) => e switch
     {
         OrderPlaced p => this with { Status = OrderStatus.Placed, CustomerId = p.CustomerId, Amount = p.Amount },
-        OrderPaid => this with { Status = OrderStatus.Paid },
+        OrderPaid p => this with { Status = OrderStatus.Paid, PaymentId = p.PaymentId },
         OrderCancelled => this with { Status = OrderStatus.Cancelled },
         _ => this,
     };
@@ -46,7 +46,8 @@ public static class OrderDecider
     public static OrderEvent[] Pay(OrderState s, Guid id, string paymentId, DateTimeOffset now) => s.Status switch
     {
         OrderStatus.Placed => [new OrderPaid(id, paymentId, now)],
-        OrderStatus.Paid => [],
+        OrderStatus.Paid when s.PaymentId == paymentId => [],
+        OrderStatus.Paid => throw new DomainException($"Order {id} is already paid with another payment"),
         _ => throw new DomainException($"Cannot pay an order that is {s.Status}"),
     };
 

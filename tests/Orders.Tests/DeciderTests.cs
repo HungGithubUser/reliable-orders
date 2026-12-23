@@ -38,6 +38,13 @@ public class DeciderTests
     }
 
     [Fact]
+    public void A_second_payment_with_another_id_is_rejected_not_silently_dropped()
+    {
+        var history = Given(new OrderPlaced(Id, "c-1", 25m, Now), new OrderPaid(Id, "pay-1", Now));
+        Assert.Throws<DomainException>(() => OrderDecider.Pay(history, Id, "pay-2", Now));
+    }
+
+    [Fact]
     public void A_paid_order_cannot_be_cancelled()
     {
         var history = Given(new OrderPlaced(Id, "c-1", 25m, Now), new OrderPaid(Id, "pay-1", Now));
