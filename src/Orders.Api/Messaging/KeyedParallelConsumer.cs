@@ -21,6 +21,10 @@ namespace Orders.Api.Messaging;
 /// Messages still queued after that, or at shutdown, are not started. A handler that is still running can overlap with
 /// the next owner.
 ///
+/// Shutdown: the consumer keeps polling, with its partitions paused, until the running handlers are done (up to drainTimeout).
+/// So when another instance joins in that time, as in a rolling deploy, the finished offsets are committed before the
+/// partitions move. Without the polling, Close leaves the group first and the broker refuses that commit.
+///
 /// Slow handlers: when all slots have been busy for about 5 seconds (pauseAfter), the partitions are paused and this thread
 /// polls again. So it notices a rebalance or a lost partition within about 5 seconds, and a handler may take longer than
 /// max.poll.interval.ms. The other side of that: a handler that hangs forever keeps its partition. Give handlers a timeout, and
@@ -51,7 +55,7 @@ public sealed class KeyedParallelConsumer(
     // Must stay well below max.poll.interval.ms: until the pause, this thread does not poll.
     private readonly TimeSpan _pauseAfter = pauseAfter ?? TimeSpan.FromMilliseconds(Math.Min(5_000, (config.MaxPollIntervalMs ?? 300_000) / 2));
     private volatile Exception? _failure;
-    private bool _drained;                                   // shutdown has waited already; only the consumer thread uses it
+    private readonly Stopwatch _stopping = new();            // runs from the start of the shutdown; only the consumer thread uses it
 
     private sealed class PartitionState
     {
@@ -143,10 +147,20 @@ public sealed class KeyedParallelConsumer(
         {
             Task[] pending;
             lock (_gate) pending = _partitions.Values.SelectMany(p => p.Tasks).ToArray();
-            WaitQuietly(pending, _drainTimeout);
-            _drained = true;
+            // Keep polling while the last handlers run, so that a rebalance that starts now is answered before Close.
+            _stopping.Start();
+            while (_stopping.Elapsed < _drainTimeout && pending.Any(t => !t.IsCompleted))
+            {
+                try
+                {
+                    consumer.Pause(consumer.Assignment);
+                    consumer.Consume(TimeSpan.FromMilliseconds(100)); // a message returned here is not started and not stored: the next owner gets it
+                    StoreIfDue(consumer, ref lastStore); // so that a hard kill during the wait repeats less
+                }
+                catch (Exception) { WaitQuietly(pending, TimeSpan.FromMilliseconds(100)); } // also from onAssigned: Close must still run
+            }
             // Close has no time limit. If the broker does not answer, it can take minutes; the host's shutdown timeout must end the process.
-            consumer.Close(); // the revoke handler runs, but does not wait a second time; then the client commits and leaves the group
+            consumer.Close(); // the revoke handler runs, but the time to wait is used up or nothing is running; then the client commits and leaves the group
         }
     }
 
@@ -227,7 +241,8 @@ public sealed class KeyedParallelConsumer(
         lock (_gate) tasks = parts.Where(_partitions.ContainsKey).SelectMany(p => _partitions[p].Tasks).ToArray();
         if (store)
         {
-            if (!_drained) WaitQuietly(tasks, _drainTimeout);
+            var left = _drainTimeout - _stopping.Elapsed; // one drainTimeout for the whole shutdown, also when a rebalance starts in it
+            WaitQuietly(tasks, left > TimeSpan.Zero ? left : TimeSpan.Zero);
             Store(consumer, parts); // the client commits these when this handler returns, before the partitions move
         }
         lock (_gate) foreach (var p in parts) if (_partitions.Remove(p, out var s)) s.Released = true;

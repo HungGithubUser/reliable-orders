@@ -171,6 +171,102 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         Assert.True(CommittedOffset(group, topic) <= 0); // the unfinished message is not committed
     }
 
+    /// <summary>A rolling deploy: the new instance joins while the old one finishes its last messages.</summary>
+    [Fact]
+    public async Task Messages_finished_during_a_stop_are_not_repeated_when_another_instance_joins()
+    {
+        const int keys = 40;
+        var topic = await CreateTopicAsync(partitions: 2);
+        await ProduceAsync(topic, keys, perKey: 1);
+        var group = $"g-{Guid.NewGuid():N}";
+        int started = 0, finished = 0;
+        var seenByB = new ConcurrentBag<string>();
+        using var stopA = new CancellationTokenSource();
+        using var stopB = new CancellationTokenSource();
+
+        var a = new KeyedParallelConsumer(Config(group), topic, async (_, _) =>
+        {
+            Interlocked.Increment(ref started);
+            await Task.Delay(TimeSpan.FromSeconds(8)); // finishes its work, whatever the token says
+            Interlocked.Increment(ref finished);
+        }).RunAsync(stopA.Token);
+        await WaitUntilAsync(() => Volatile.Read(ref started) == keys);
+
+        await stopA.CancelAsync();
+        await Task.Delay(500);
+        var b = new KeyedParallelConsumer(Config(group), topic, (r, _) => { seenByB.Add($"{r.Message.Key}/{r.Message.Value}"); return Task.CompletedTask; })
+            .RunAsync(stopB.Token);
+        await a.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(keys, finished);
+
+        await ProduceAsync(topic, keys, fromSeq: 1, toSeq: 2);
+        await WaitUntilAsync(() => seenByB.Count(m => m.EndsWith("/1")) >= keys, TimeSpan.FromSeconds(60));
+        await stopB.CancelAsync();
+        await b;
+
+        output.WriteLine($"{seenByB.Count(m => m.EndsWith("/0"))} of {keys} finished messages were handled again");
+        Assert.DoesNotContain(seenByB, m => m.EndsWith("/0"));
+        Assert.Equal(keys, seenByB.Count);
+    }
+
+    [Fact]
+    public async Task Offsets_that_finish_during_a_stop_are_committed_before_the_stop_ends()
+    {
+        var topic = await CreateTopicAsync(partitions: 1);
+        await ProduceAsync(topic, keys: 10, perKey: 1);
+        var group = $"g-{Guid.NewGuid():N}";
+        var started = 0;
+        var finish = new TaskCompletionSource();
+        var hang = new TaskCompletionSource();
+        using var stop = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(Config(group), topic, async (r, _) =>
+        {
+            Interlocked.Increment(ref started);
+            await (r.Offset.Value == 9 ? hang.Task : finish.Task);
+        }, drainTimeout: TimeSpan.FromSeconds(20)).RunAsync(stop.Token);
+        await WaitUntilAsync(() => Volatile.Read(ref started) == 10);
+
+        await stop.CancelAsync();
+        finish.SetResult();
+        await WaitUntilAsync(() => CommittedOffset(group, topic) == 9, TimeSpan.FromSeconds(15));
+        Assert.False(run.IsCompleted); // a process killed now repeats only the message that hangs
+
+        hang.SetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(10, CommittedOffset(group, topic));
+    }
+
+    [Fact]
+    public async Task Stopping_waits_one_drain_timeout_also_when_another_instance_joins()
+    {
+        var topic = await CreateTopicAsync(partitions: 2);
+        await ProduceAsync(topic, keys: 10, perKey: 1);
+        var group = $"g-{Guid.NewGuid():N}";
+        var started = 0;
+        var release = new TaskCompletionSource();
+        using var stopA = new CancellationTokenSource();
+        using var stopB = new CancellationTokenSource();
+
+        var a = new KeyedParallelConsumer(Config(group), topic, async (_, _) =>
+        {
+            Interlocked.Increment(ref started);
+            await release.Task; // hangs, and ignores the token
+        }, drainTimeout: TimeSpan.FromSeconds(12)).RunAsync(stopA.Token);
+        await WaitUntilAsync(() => Volatile.Read(ref started) == 10);
+
+        var clock = Stopwatch.StartNew();
+        await stopA.CancelAsync();
+        await Task.Delay(TimeSpan.FromSeconds(5));
+        var b = new KeyedParallelConsumer(Config(group), topic, (_, _) => Task.CompletedTask).RunAsync(stopB.Token);
+        await a.WaitAsync(TimeSpan.FromSeconds(60));
+        output.WriteLine($"stopped after {clock.Elapsed.TotalSeconds:F1} s with a drain timeout of 12 s");
+        Assert.InRange(clock.Elapsed.TotalSeconds, 11.5, 15);
+
+        release.SetResult();
+        await stopB.CancelAsync();
+        await b;
+    }
+
     [Fact]
     public async Task After_a_drain_timeout_no_queued_message_starts_while_the_new_owner_runs_its_key()
     {
