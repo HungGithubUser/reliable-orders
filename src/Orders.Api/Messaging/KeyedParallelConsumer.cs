@@ -11,8 +11,11 @@ namespace Orders.Api.Messaging;
 /// 11..99 are done, the committed position stays at 10; after a crash, 10..99 are delivered again. Nothing is lost,
 /// and the duplicates are why handlers must be idempotent (see OrderSummaryProjector).
 ///
+/// The offsets are only stored here; the client commits them in the background. A synchronous Commit blocks this thread for
+/// as long as the broker does not answer, and only this thread can notice that the partitions are lost.
+///
 /// Rebalance: when partitions are revoked, the consumer waits for their in-flight messages (up to drainTimeout),
-/// commits what finished, and only then lets the group move them, so the next owner does not run a key's message
+/// stores what finished, and only then lets the group move them, so the next owner does not run a key's message
 /// while this instance is still running the previous one. Lost partitions (session timeout) are dropped uncommitted.
 /// Messages still queued after that, or at shutdown, are not started. A handler that is still running can overlap with
 /// the next owner.
@@ -43,7 +46,7 @@ public sealed class KeyedParallelConsumer(
     {
         public readonly SortedSet<long> InFlight = [];
         public long Next = -1;          // highest dispatched offset + 1; -1 = nothing dispatched yet
-        public long Committed = -1;
+        public long Stored = -1;        // handed to the client, which commits it
         public volatile bool Released;  // revoked or lost: start nothing more
         public readonly List<Task> Tasks = [];
     }
@@ -53,19 +56,26 @@ public sealed class KeyedParallelConsumer(
 
     private void Run(CancellationToken ct)
     {
-        config.EnableAutoCommit = false;        // only contiguous completed offsets are committed, by us
-        config.EnableAutoOffsetStore = false;
+        config.EnableAutoCommit = true;         // the client commits stored offsets: every interval, on revoke and on Close
+        config.AutoCommitIntervalMs = Math.Max(1, (int)_commitInterval.TotalMilliseconds);
+        config.EnableAutoOffsetStore = false;   // and only contiguous completed offsets are stored, by us
         using var consumer = new ConsumerBuilder<string, string>(config)
             .SetPartitionsAssignedHandler((_, parts) =>
             {
                 lock (_gate) foreach (var p in parts) _partitions[p] = new PartitionState();
                 onAssigned?.Invoke(parts); // for logging and metrics (and tests)
             })
-            .SetPartitionsRevokedHandler((c, parts) => DrainAndRelease(c, parts.Select(p => p.TopicPartition).ToList(), commit: true))
-            .SetPartitionsLostHandler((c, parts) => DrainAndRelease(c, parts.Select(p => p.TopicPartition).ToList(), commit: false))
+            .SetPartitionsRevokedHandler((c, parts) => DrainAndRelease(c, parts.Select(p => p.TopicPartition).ToList(), store: true))
+            .SetPartitionsLostHandler((c, parts) => DrainAndRelease(c, parts.Select(p => p.TopicPartition).ToList(), store: false))
+            .SetOffsetsCommittedHandler((_, result) =>
+            {
+                // Coordinator unavailable, a rebalance, evicted: the offsets stay stored, so the next interval tries again.
+                var error = result.Offsets.Select(o => o.Error).Prepend(result.Error).FirstOrDefault(e => e.IsError && e.Code != ErrorCode.Local_NoOffset);
+                if (error is not null) log?.LogWarning("Offset commit failed: {Reason}; retrying in {Interval}", error.Reason, _commitInterval);
+            })
             .Build();
         consumer.Subscribe(topic);
-        var lastCommit = DateTime.UtcNow;
+        var lastStore = DateTime.UtcNow;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -77,7 +87,7 @@ public sealed class KeyedParallelConsumer(
                 // is the hard limit).
                 if (!_slots.Wait(TimeSpan.FromMilliseconds(100), ct))
                 {
-                    CommitIfDue(consumer, ref lastCommit);
+                    StoreIfDue(consumer, ref lastStore);
                     continue;
                 }
 
@@ -85,7 +95,7 @@ public sealed class KeyedParallelConsumer(
                 if (result is null || result.IsPartitionEOF) _slots.Release();
                 else Dispatch(result, ct);
 
-                CommitIfDue(consumer, ref lastCommit);
+                StoreIfDue(consumer, ref lastStore);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -102,8 +112,7 @@ public sealed class KeyedParallelConsumer(
             lock (_gate) pending = _partitions.Values.SelectMany(p => p.Tasks).ToArray();
             WaitQuietly(pending, _drainTimeout);
             _drained = true;
-            try { Commit(consumer, null); } catch (KafkaException) { }
-            consumer.Close(); // leaves the group; the revoke handler runs, but does not wait a second time
+            consumer.Close(); // the revoke handler runs, but does not wait a second time; then the client commits and leaves the group
         }
     }
 
@@ -149,25 +158,16 @@ public sealed class KeyedParallelConsumer(
         }
     }
 
-    private void CommitIfDue(IConsumer<string, string> consumer, ref DateTime lastCommit)
+    private void StoreIfDue(IConsumer<string, string> consumer, ref DateTime lastStore)
     {
-        if (DateTime.UtcNow - lastCommit < _commitInterval) return;
-        try
-        {
-            Commit(consumer, null);
-        }
-        catch (KafkaException ex) when (!ex.Error.IsFatal)
-        {
-            // Coordinator unavailable, a rebalance, evicted: nothing counts as committed, so the next tick tries again.
-            log?.LogWarning(ex, "Offset commit failed, retrying in {Interval}", _commitInterval);
-        }
-        lastCommit = DateTime.UtcNow;
+        if (DateTime.UtcNow - lastStore < _commitInterval) return;
+        Store(consumer, null);
+        lastStore = DateTime.UtcNow;
     }
 
-    /// <summary>Commits, per partition, the lowest offset still in flight (or the next offset if none is).</summary>
-    private void Commit(IConsumer<string, string> consumer, ICollection<TopicPartition>? only)
+    /// <summary>Stores, per partition, the lowest offset still in flight (or the next offset if none is). Does not wait for the broker.</summary>
+    private void Store(IConsumer<string, string> consumer, ICollection<TopicPartition>? only)
     {
-        var offsets = new List<TopicPartitionOffset>();
         lock (_gate)
         {
             foreach (var (tp, s) in _partitions)
@@ -176,26 +176,25 @@ public sealed class KeyedParallelConsumer(
                 s.Tasks.RemoveAll(t => t.IsCompleted);
                 if (s.Next < 0) continue;
                 var position = s.InFlight.Count > 0 ? s.InFlight.Min : s.Next;
-                if (position > s.Committed) offsets.Add(new TopicPartitionOffset(tp, position));
+                if (position <= s.Stored) continue;
+                try
+                {
+                    consumer.StoreOffset(new TopicPartitionOffset(tp, position));
+                    s.Stored = position;
+                }
+                catch (KafkaException ex) when (!ex.Error.IsFatal) { } // no longer ours; the revoked or lost handler runs in a moment
             }
-        }
-        if (offsets.Count == 0) return;
-        consumer.Commit(offsets);
-        lock (_gate)
-        {
-            foreach (var o in offsets)
-                if (_partitions.TryGetValue(o.TopicPartition, out var s)) s.Committed = Math.Max(s.Committed, o.Offset.Value);
         }
     }
 
-    private void DrainAndRelease(IConsumer<string, string> consumer, List<TopicPartition> parts, bool commit)
+    private void DrainAndRelease(IConsumer<string, string> consumer, List<TopicPartition> parts, bool store)
     {
         Task[] tasks;
         lock (_gate) tasks = parts.Where(_partitions.ContainsKey).SelectMany(p => _partitions[p].Tasks).ToArray();
-        if (commit)
+        if (store)
         {
             if (!_drained) WaitQuietly(tasks, _drainTimeout);
-            try { Commit(consumer, parts); } catch (KafkaException) { /* the group moved on; the next owner re-reads */ }
+            Store(consumer, parts); // the client commits these when this handler returns, before the partitions move
         }
         lock (_gate) foreach (var p in parts) if (_partitions.Remove(p, out var s)) s.Released = true;
     }

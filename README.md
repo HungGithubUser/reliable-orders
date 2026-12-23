@@ -82,7 +82,8 @@ The listening connection sends a keepalive every 2 s. Without one, a connection 
 - A handler that hangs on offset 10 while 11..99 finish: the committed offset stays at 10; the next instance processes 10 and re-delivers 11..99 (duplicates, never loss).
 - A second instance joins mid-work (the last 600 messages are produced only once it owns partitions; it handled 212 to 764 of 1,500 over three runs): no key ran on both at once, every key stayed in order, nothing was lost.
 - After a drain timeout, lost partitions, an exceeded `max.poll.interval.ms` or a shutdown, no queued message starts. A handler that is still running at that moment can overlap with the next owner, so handlers must still be idempotent.
-- A failed periodic commit is logged and tried again. Shutdown waits for running handlers for one drain timeout (30 s by default); set it below your host's shutdown timeout.
+- Offsets are stored and the client commits them in the background. A synchronous `Commit` blocked the consumer thread while the broker was frozen, and queued messages kept starting after the partitions were lost.
+- A failed periodic commit is logged and tried again. Shutdown waits for running handlers for one drain timeout (30 s by default); set it below your host's shutdown timeout. If the broker does not answer at that moment, `Close()` waits for it as well (more than 40 s in a test with a frozen broker).
 
 ## Is it healthy? Health checks and metrics
 

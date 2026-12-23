@@ -223,7 +223,7 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         {
             Interlocked.Increment(ref started);
             await Task.Delay(1000, ct);
-        }, commitInterval: TimeSpan.FromHours(1)).RunAsync(cts.Token); // a commit would block on the frozen broker
+        }).RunAsync(cts.Token); // the default commit interval: commits fall due while the broker is frozen
         await WaitUntilAsync(() => Volatile.Read(ref started) >= 3);   // 40 s of work is queued
 
         await kafka.PauseAsync();
