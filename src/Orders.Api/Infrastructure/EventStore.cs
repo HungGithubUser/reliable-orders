@@ -10,6 +10,8 @@ public sealed class ConcurrencyException(Guid streamId, int expectedVersion)
 public sealed class EventStore(NpgsqlDataSource db)
 {
     // Kafka's default limit is about 1 MB for the message with its key and headers. Lower this if your topic's is lower.
+    // This counts the JSON that System.Text.Json writes, where a non-ASCII character is an escape of 6 bytes (\u4E2D). The outbox
+    // sends it as 2 to 4 bytes of UTF-8, so text in Chinese, for example, is refused earlier than Kafka would.
     private const int MaxEventBytes = 900_000;
 
     public async Task<(OrderState State, int Version)> LoadAsync(Guid streamId, CancellationToken ct)
