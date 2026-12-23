@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using Confluent.Kafka;
 using Microsoft.AspNetCore.Hosting;
@@ -128,6 +129,28 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
         {
             await EventuallyAsync(() => infra.CountAsync("select count(*) from dead_letters where message_id = $1", poisonId), 1); // the order waited only for the one on its own partition
         }
+    }
+
+    [Theory]
+    [InlineData("a message-id header without a value")] // Kafka allows a header whose value is null
+    [InlineData("a type header without a value")]
+    [InlineData("a very long key")]                     // longer than a PostgreSQL B-tree index accepts (about 2,700 bytes)
+    public async Task A_message_with_an_unusual_header_or_key_is_parked_too(string problem)
+    {
+        // Random, because PostgreSQL compresses a repetitive text before it measures it.
+        var poisonKey = problem == "a very long key" ? Convert.ToHexString(RandomNumberGenerator.GetBytes(4_000)) : Guid.NewGuid().ToString();
+        await ProducePoisonOnEveryPartitionAsync(poisonKey, "{ this is not json", "OrderPaid", emptyHeader: problem switch
+        {
+            "a message-id header without a value" => MessageHeaders.MessageId,
+            "a type header without a value" => MessageHeaders.Type,
+            _ => null,
+        });
+
+        var orderId = Guid.NewGuid();
+        await PlaceAsync(orderId);
+
+        await EventuallyAsync(orderId, s => s.Status == "Placed", TimeSpan.FromSeconds(60));
+        await EventuallyAsync(() => infra.CountAsync("select count(*) from dead_letters where entity_key = $1", poisonKey), _options.Partitions);
     }
 
     [Fact]
@@ -271,7 +294,7 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
     }
 
     /// <summary>Produces the same bad message to every partition (explicitly, bypassing the key); returns the message ids.</summary>
-    private async Task<List<Guid>> ProducePoisonOnEveryPartitionAsync(string key, string? value, string? type)
+    private async Task<List<Guid>> ProducePoisonOnEveryPartitionAsync(string key, string? value, string? type, string? emptyHeader = null)
     {
         using var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = _options.BootstrapServers }).Build();
         var ids = new List<Guid>();
@@ -282,8 +305,8 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
             {
                 var id = Guid.NewGuid();
                 ids.Add(id);
-                headers.Add(MessageHeaders.MessageId, Encoding.UTF8.GetBytes(id.ToString()));
-                headers.Add(MessageHeaders.Type, Encoding.UTF8.GetBytes(type));
+                headers.Add(MessageHeaders.MessageId, emptyHeader == MessageHeaders.MessageId ? null : Encoding.UTF8.GetBytes(id.ToString()));
+                headers.Add(MessageHeaders.Type, emptyHeader == MessageHeaders.Type ? null : Encoding.UTF8.GetBytes(type));
             }
             await producer.ProduceAsync(new TopicPartition(_options.Topic, p), new Message<string, string> { Key = key, Value = value!, Headers = headers });
         }

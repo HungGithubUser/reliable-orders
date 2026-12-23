@@ -149,8 +149,9 @@ public sealed class OrderEventsConsumer(
     private static bool TryReadHeaders(Headers? headers, out Guid messageId, [NotNullWhen(true)] out string? type, out string problem)
     {
         messageId = Guid.Empty;
-        type = headers is not null && headers.TryGetLastBytes(MessageHeaders.Type, out var t) ? Encoding.UTF8.GetString(t) : null;
-        if (headers is null || !headers.TryGetLastBytes(MessageHeaders.MessageId, out var id))
+        // Kafka allows a header without a value (null); that is the same as no header.
+        type = headers is not null && headers.TryGetLastBytes(MessageHeaders.Type, out var t) && t is not null ? Encoding.UTF8.GetString(t) : null;
+        if (headers is null || !headers.TryGetLastBytes(MessageHeaders.MessageId, out var id) || id is null)
         {
             problem = $"Missing header {MessageHeaders.MessageId}";
             return false;

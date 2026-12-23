@@ -88,7 +88,10 @@ public sealed class Schema(NpgsqlDataSource db)
         alter table dead_letters add column if not exists parked_seq  bigint generated always as identity;
         alter table dead_letters add column if not exists resolved_at timestamptz; -- set when replayed or skipped
         alter table dead_letters add column if not exists resolution  text;        -- 'replayed' | 'skipped'
-        create index if not exists dead_letters_open_by_key on dead_letters (entity_key, parked_seq) where resolved_at is null;
+        -- A hash index, because a B-tree refuses values over about 2,700 bytes. Kafka does not limit a key, and a message that
+        -- cannot be parked blocks its partition.
+        drop index if exists dead_letters_open_by_key;
+        create index if not exists dead_letters_open_by_key_hash on dead_letters using hash (entity_key) where resolved_at is null;
 
         create table if not exists order_summaries (
             order_id    uuid primary key,
