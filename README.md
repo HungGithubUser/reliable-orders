@@ -4,7 +4,7 @@
 
 A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no message is lost, a message delivered twice is applied once, and two concurrent changes do not overwrite each other. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no messaging framework, so every guarantee is visible in the code (about 1,350 lines without comments and blank lines).
 
-- **Check it:** `dotnet test tests/Orders.Tests`. Needs Docker and the .NET 10 SDK. It starts PostgreSQL and Kafka in containers. The same job takes about 14 minutes in CI, build included.
+- **Check it:** `dotnet test tests/Orders.Tests`. Needs Docker and the .NET 10 SDK. It starts PostgreSQL and Kafka in containers. The same job takes about 11 minutes in CI, build included.
 - **Tested with:** .NET 10, Npgsql 10.0.4, Confluent.Kafka 2.16.0, PostgreSQL 17. Kafka: `confluentinc/cp-kafka:7.7.1` in the tests, `apache/kafka:3.9.1` in `docker-compose.yml`.
 - **By:** [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), .NET backend engineer.
 
