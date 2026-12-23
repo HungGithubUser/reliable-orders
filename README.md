@@ -49,6 +49,19 @@ curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment 
 curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001   # the read model lags a moment: a 404 just after the writes is normal
 ```
 
+### Upgrading a database that is already large
+
+The service creates missing tables, columns and indexes when it starts. On a large database, building the two cleanup indexes takes a while, and new orders wait until they are ready (about 10 s with 5 million processed ids and 1 million outbox rows on our machine). Create them before you deploy, without blocking writes:
+
+```sql
+create index concurrently if not exists outbox_published on outbox (published_at) where published_at is not null;
+create index concurrently if not exists processed_messages_at on processed_messages (processed_at);
+```
+
+If one of them fails halfway, PostgreSQL leaves an invalid index behind: drop it and run the statement again.
+
+The setting `Monitoring:OutboxAgeUnhealthy` is now called `Monitoring:OutboxAgeStuck`. The old name is ignored without a warning.
+
 ## Relay latency: polling vs LISTEN/NOTIFY, measured
 
 A trigger on `outbox` sends `NOTIFY outbox` (delivered only on commit), and the relay `LISTEN`s while idle, with a 5 s fallback poll ([`OutboxRelay`](src/Orders.Api/Messaging/OutboxRelay.cs), [`RelayLatencyTests`](tests/Orders.Tests/RelayLatencyTests.cs), benchmark opt-in with `ORDERS_BENCH=1`). Same machine as in "Relay throughput, measured" below, three runs of 50 rows each, PostgreSQL with `fsync`, `full_page_writes` and `synchronous_commit` on:

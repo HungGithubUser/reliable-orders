@@ -105,6 +105,7 @@ public sealed class Schema(NpgsqlDataSource db)
     public async Task EnsureAsync(CancellationToken ct = default)
     {
         await using var cmd = db.CreateCommand(Sql);
+        cmd.CommandTimeout = 0; // building an index on a large table can take minutes; a timeout would undo it, at every start again
         await cmd.ExecuteNonQueryAsync(ct);
     }
 }
