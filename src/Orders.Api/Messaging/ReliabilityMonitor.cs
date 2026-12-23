@@ -16,14 +16,14 @@ public sealed class ReliabilityMonitorOptions
 
 /// <summary>
 /// The numbers that tell you messages are stuck before a customer does: unpublished outbox rows and the age of the
-/// oldest one, and dead letters nobody has replayed or skipped. Read every few seconds into a snapshot, which
+/// oldest one, rows that Kafka refused, and dead letters nobody has replayed or skipped. Read every few seconds into a snapshot, which
 /// both the metrics (System.Diagnostics.Metrics, meter "Orders.Reliability") and the /health check report,
 /// so a scrape or a probe never runs a query of its own.
 /// </summary>
 public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
 {
     public const string MeterName = "Orders.Reliability";
-    public sealed record Snapshot(long Unpublished, TimeSpan OldestUnpublishedAge, long OpenDeadLetters, DateTimeOffset ReadAt);
+    public sealed record Snapshot(long Unpublished, TimeSpan OldestUnpublishedAge, long Parked, long OpenDeadLetters, DateTimeOffset ReadAt);
 
     private readonly NpgsqlDataSource _db;
     private readonly ReliabilityMonitorOptions _options;
@@ -40,6 +40,7 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
         var meter = meters.Create(MeterName);
         meter.CreateObservableGauge("orders.outbox.unpublished", () => _snapshot?.Unpublished ?? 0, "{message}", "Outbox rows not yet published to the broker");
         meter.CreateObservableGauge("orders.outbox.oldest_unpublished_age", () => _snapshot?.OldestUnpublishedAge.TotalSeconds ?? 0, "s", "Age of the oldest unpublished outbox row");
+        meter.CreateObservableGauge("orders.outbox.parked", () => _snapshot?.Parked ?? 0, "{message}", "Outbox rows that Kafka refused; each holds back the later rows of its order");
         meter.CreateObservableGauge("orders.dead_letters.open", () => _snapshot?.OpenDeadLetters ?? 0, "{message}", "Dead-lettered messages not yet replayed or skipped");
     }
 
@@ -57,14 +58,21 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
 
     public async Task RefreshAsync(CancellationToken ct)
     {
+        // An order with a parked row waits for an operator, not for the broker. It is counted apart: otherwise one parked row
+        // would look like an outage, and hide a real one.
         await using var cmd = _db.CreateCommand("""
-            select (select count(*) from outbox where published_at is null),
-                   (select coalesce(extract(epoch from now() - min(created_at)), 0) from outbox where published_at is null),
+            with waiting as (
+                select created_at from outbox o
+                where published_at is null
+                  and not exists (select 1 from outbox p where p.stream_id = o.stream_id and p.parked_at is not null and p.published_at is null))
+            select (select count(*) from waiting),
+                   (select coalesce(extract(epoch from now() - min(created_at)), 0) from waiting),
+                   (select count(*) from outbox where parked_at is not null and published_at is null),
                    (select count(*) from dead_letters where resolved_at is null)
             """);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         await r.ReadAsync(ct);
-        _snapshot = new Snapshot(r.GetInt64(0), TimeSpan.FromSeconds((double)r.GetDecimal(1)), r.GetInt64(2), _time.GetUtcNow());
+        _snapshot = new Snapshot(r.GetInt64(0), TimeSpan.FromSeconds((double)r.GetDecimal(1)), r.GetInt64(2), r.GetInt64(3), _time.GetUtcNow());
     }
 
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
@@ -78,6 +86,7 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
         {
             ["outbox_unpublished"] = s.Unpublished,
             ["outbox_oldest_unpublished_age_s"] = Math.Round(s.OldestUnpublishedAge.TotalSeconds),
+            ["outbox_parked"] = s.Parked,
             ["dead_letters_open"] = s.OpenDeadLetters,
         };
         if (s.OldestUnpublishedAge > _options.OutboxAgeStuck)
@@ -86,6 +95,8 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
         var problems = new List<string>();
         if (s.OldestUnpublishedAge > _options.OutboxAgeDegraded)
             problems.Add($"the oldest unpublished outbox row is {s.OldestUnpublishedAge.TotalSeconds:F0} s old");
+        if (s.Parked > 0)
+            problems.Add($"{s.Parked} parked outbox row(s) hold back the later events of their orders");
         if (s.OpenDeadLetters > 0)
             problems.Add($"{s.OpenDeadLetters} dead-lettered message(s) wait for replay or skip");
         return Task.FromResult(problems.Count > 0

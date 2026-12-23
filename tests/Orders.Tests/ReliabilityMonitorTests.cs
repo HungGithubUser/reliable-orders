@@ -41,6 +41,36 @@ public class ReliabilityMonitorTests(Infrastructure infra)
     }
 
     [Fact]
+    public async Task A_row_that_Kafka_refused_is_reported_as_parked_not_as_an_outage()
+    {
+        await infra.ExecuteAsync("update outbox set published_at = now() where published_at is null");
+        var monitor = NewMonitor(out var meters);
+        Guid order = Guid.NewGuid(), parked = Guid.NewGuid(), heldBack = Guid.NewGuid();
+        await infra.ExecuteAsync("""
+            insert into outbox (id, stream_id, type, payload, created_at, parked_at)
+            values ($1, $3, 'TooLarge', '{}', now() - interval '15 minutes', now()), ($2, $3, 'Later', '{}', now() - interval '14 minutes', null)
+            """, parked, heldBack, order);
+        try
+        {
+            await monitor.RefreshAsync(default);
+            var health = await monitor.CheckHealthAsync(new HealthCheckContext());
+            Assert.Equal(HealthStatus.Degraded, health.Status);
+            Assert.DoesNotContain("Events are not leaving the service", health.Description); // the other orders are fine
+            Assert.Contains("1 parked outbox row(s)", health.Description);
+            Assert.Equal(0L, health.Data["outbox_unpublished"]);
+            Assert.Equal(0.0, health.Data["outbox_oldest_unpublished_age_s"]); // so a real outage still shows
+            Assert.Equal(1, ReadGauge(meters, "orders.outbox.parked"));
+        }
+        finally
+        {
+            await infra.ExecuteAsync("update outbox set published_at = now() where stream_id = $1", order);
+        }
+
+        await monitor.RefreshAsync(default); // published_at skips the row, so there is nothing to report any more
+        Assert.DoesNotContain("parked outbox row", (await monitor.CheckHealthAsync(new HealthCheckContext())).Description ?? "");
+    }
+
+    [Fact]
     public async Task An_open_dead_letter_degrades_the_service_and_shows_in_the_metric()
     {
         var monitor = NewMonitor(out var meters);
@@ -53,15 +83,7 @@ public class ReliabilityMonitorTests(Infrastructure infra)
             Assert.NotEqual(HealthStatus.Healthy, health.Status);
             Assert.Contains("dead-lettered", health.Description);
 
-            long open = -1;
-            using var listener = new MeterListener();
-            listener.InstrumentPublished = (instrument, l) =>
-            {
-                if (ReferenceEquals(instrument.Meter.Scope, meters) && instrument.Name == "orders.dead_letters.open") l.EnableMeasurementEvents(instrument);
-            };
-            listener.SetMeasurementEventCallback<long>((_, value, _, _) => open = value);
-            listener.Start();
-            listener.RecordObservableInstruments();
+            var open = ReadGauge(meters, "orders.dead_letters.open");
             Assert.True(open >= 1, $"gauge reported {open}");
         }
         finally
@@ -120,6 +142,20 @@ public class ReliabilityMonitorTests(Infrastructure infra)
         var check = body.GetProperty("checks")[0];
         Assert.Equal("messaging", check.GetProperty("name").GetString());
         Assert.True(check.GetProperty("data").TryGetProperty("outbox_unpublished", out _));
+    }
+
+    private static long ReadGauge(IMeterFactory meters, string name)
+    {
+        long read = -1;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (ReferenceEquals(instrument.Meter.Scope, meters) && instrument.Name == name) l.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => read = value);
+        listener.Start();
+        listener.RecordObservableInstruments();
+        return read;
     }
 
     private ReliabilityMonitor NewMonitor(out IMeterFactory meters)

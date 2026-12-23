@@ -87,15 +87,15 @@ The listening connection sends a keepalive every 2 s. Without one, a connection 
 
 ## Is it healthy? Health checks and metrics
 
-[`ReliabilityMonitor`](src/Orders.Api/Messaging/ReliabilityMonitor.cs) reads three numbers every 10 s: unpublished outbox rows, the age of the oldest one, and dead letters not yet replayed or skipped. They are exported as metrics (meter `Orders.Reliability`: `orders.outbox.unpublished`, `orders.outbox.oldest_unpublished_age`, `orders.dead_letters.open`) and drive the readiness check. Consumer lag is not among them: take that from Kafka or your monitoring.
+[`ReliabilityMonitor`](src/Orders.Api/Messaging/ReliabilityMonitor.cs) reads four numbers every 10 s: unpublished outbox rows, the age of the oldest one, outbox rows that Kafka refused as too large (parked), and dead letters not yet replayed or skipped. An order with a parked row does not count as unpublished: it waits for you, not for the broker. They are exported as metrics (meter `Orders.Reliability`: `orders.outbox.unpublished`, `orders.outbox.oldest_unpublished_age`, `orders.outbox.parked`, `orders.dead_letters.open`) and drive the readiness check. Consumer lag is not among them: take that from Kafka or your monitoring.
 
 ```bash
 curl localhost:5000/health/live    # 200 while the process runs: restarting it does not fix a database or broker outage
-curl localhost:5000/health/ready   # Healthy; Degraded (200) if the oldest unpublished row is over 2 min old or dead letters wait;
+curl localhost:5000/health/ready   # Healthy; Degraded (200) if the oldest unpublished row is over 2 min old, or parked rows or dead letters wait;
                                    # Unhealthy (503) if the database cannot be read
 ```
 
-A broker outage never makes it 503: the API accepts orders without Kafka, also when it starts during the outage, and the outbox delivers them later ([`BrokerDownAtStartTests`](tests/Orders.Tests/BrokerDownAtStartTests.cs)). Alert on `Degraded` or on the metrics. Thresholds are in the `Monitoring` configuration section. [`ReliabilityMonitorTests`](tests/Orders.Tests/ReliabilityMonitorTests.cs) cover a row stuck for 15 minutes, an open dead letter (health and gauge), an unreadable database, and both endpoints over HTTP.
+A broker outage never makes it 503: the API accepts orders without Kafka, also when it starts during the outage, and the outbox delivers them later ([`BrokerDownAtStartTests`](tests/Orders.Tests/BrokerDownAtStartTests.cs)). Alert on `Degraded` or on the metrics. Thresholds are in the `Monitoring` configuration section. [`ReliabilityMonitorTests`](tests/Orders.Tests/ReliabilityMonitorTests.cs) cover a row stuck for 15 minutes, a parked row, an open dead letter (health and gauge), an unreadable database, and both endpoints over HTTP.
 
 ## Operating parked messages
 
