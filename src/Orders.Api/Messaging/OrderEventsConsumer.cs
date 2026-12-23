@@ -82,7 +82,7 @@ public sealed class OrderEventsConsumer(
         if (!TryReadHeaders(message.Headers, out var messageId, out var type, out var problem))
         {
             log.LogError("Dead-lettering message at {Position}: {Problem}", result.TopicPartitionOffset, problem);
-            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), message.Key, type ?? "unknown", message.Value ?? "", problem, ct);
+            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), message.Key, type ?? "unknown", message.Value, problem, ct);
             return;
         }
 
@@ -171,19 +171,23 @@ public sealed class OrderEventsConsumer(
     private async Task<bool> HasOpenDeadLettersAsync(string key, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand("select exists (select 1 from dead_letters where entity_key = $1 and resolved_at is null)");
-        cmd.Parameters.Add(new NpgsqlParameter { Value = key });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text(key) });
         return (bool)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
-    private async Task DeadLetterAsync(Guid messageId, string? key, string type, string payload, string error, CancellationToken ct)
+    // A PostgreSQL text cannot hold a NUL character, and a tombstone has no value. Neither may stop a message from being
+    // parked: the partition would wait for it forever.
+    private static string Text(string? s) => (s ?? "").Replace('\0', '\uFFFD');
+
+    private async Task DeadLetterAsync(Guid messageId, string? key, string type, string? payload, string error, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand(
             "insert into dead_letters (message_id, type, payload, error, entity_key) values ($1, $2, $3, $4, $5) on conflict do nothing");
         cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
-        cmd.Parameters.Add(new NpgsqlParameter { Value = type });
-        cmd.Parameters.Add(new NpgsqlParameter { Value = payload });
-        cmd.Parameters.Add(new NpgsqlParameter { Value = error });
-        cmd.Parameters.Add(new NpgsqlParameter { Value = (object?)key ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text(type) });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text(payload) });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text(error) });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = key is null ? DBNull.Value : Text(key) });
         await cmd.ExecuteNonQueryAsync(ct);
     }
 }

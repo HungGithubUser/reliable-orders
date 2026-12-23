@@ -111,6 +111,25 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
         }
     }
 
+    [Theory]
+    [InlineData("a value with a NUL byte")] // what Confluent's Schema Registry serializers write starts with one
+    [InlineData("no value")]                // a tombstone
+    [InlineData("a key with a NUL byte")]
+    public async Task A_message_that_PostgreSQL_text_cannot_hold_is_parked_too(string problem)
+    {
+        var poisonKey = Guid.NewGuid() + (problem.StartsWith("a key") ? "\0" : "");
+        var poisonIds = await ProducePoisonOnEveryPartitionAsync(poisonKey, problem == "no value" ? null : "\0\0\0\0\u0001x", "OrderPaid");
+
+        var orderId = Guid.NewGuid();
+        await PlaceAsync(orderId);
+
+        await EventuallyAsync(orderId, s => s.Status == "Placed", TimeSpan.FromSeconds(60));
+        foreach (var poisonId in poisonIds)
+        {
+            Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1", poisonId));
+        }
+    }
+
     [Fact]
     public async Task A_message_without_headers_is_parked_instead_of_stopping_the_consumer()
     {
@@ -252,7 +271,7 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
     }
 
     /// <summary>Produces the same bad message to every partition (explicitly, bypassing the key); returns the message ids.</summary>
-    private async Task<List<Guid>> ProducePoisonOnEveryPartitionAsync(string key, string value, string? type)
+    private async Task<List<Guid>> ProducePoisonOnEveryPartitionAsync(string key, string? value, string? type)
     {
         using var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = _options.BootstrapServers }).Build();
         var ids = new List<Guid>();
@@ -266,7 +285,7 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
                 headers.Add(MessageHeaders.MessageId, Encoding.UTF8.GetBytes(id.ToString()));
                 headers.Add(MessageHeaders.Type, Encoding.UTF8.GetBytes(type));
             }
-            await producer.ProduceAsync(new TopicPartition(_options.Topic, p), new Message<string, string> { Key = key, Value = value, Headers = headers });
+            await producer.ProduceAsync(new TopicPartition(_options.Topic, p), new Message<string, string> { Key = key, Value = value!, Headers = headers });
         }
         return ids;
     }
