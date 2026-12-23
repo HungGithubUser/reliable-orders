@@ -91,9 +91,13 @@ public sealed class OrderEventsConsumer(
         // failed one; other orders on the partition keep flowing. DeadLetterReplayer applies them in order later.
         if (message.Key is { } key && await HasOpenDeadLettersAsync(key, ct))
         {
-            log.LogWarning("Parking {MessageId}: an earlier message of {Key} is dead-lettered", messageId, key);
-            await DeadLetterAsync(messageId, key, type, message.Value, $"Parked behind an earlier dead-lettered message of {key}", ct);
-            return;
+            if (await ParkBehindOpenAsync(messageId, key, type, message.Value, ct))
+            {
+                log.LogWarning("Parking {MessageId}: an earlier message of {Key} is dead-lettered", messageId, key);
+                return;
+            }
+            if (await HasOpenDeadLettersAsync(key, ct)) return; // an earlier delivery of this message parked it already
+            // Otherwise a replay resolved the order's last open message since the first check: apply this one.
         }
 
         var attempts = 0;
@@ -173,6 +177,26 @@ public sealed class OrderEventsConsumer(
         await using var cmd = db.CreateCommand("select exists (select 1 from dead_letters where entity_key = $1 and resolved_at is null)");
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(key) });
         return (bool)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>Parks a message only while an earlier one of its order is still open. The row lock makes a replay that is
+    /// resolving that one wait for this insert, and the other way round: without it, the replay could report the order
+    /// done while this message is parked behind it, and nobody would replay it.</summary>
+    /// <returns>false if no earlier message is open any more, or this one is parked already.</returns>
+    private async Task<bool> ParkBehindOpenAsync(Guid messageId, string key, string type, string? payload, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("""
+            insert into dead_letters (message_id, type, payload, error, entity_key)
+            select $1, $2, $3, $4, $5
+            from (select 1 from dead_letters where entity_key = $5 and resolved_at is null order by parked_seq limit 1 for update) still_open
+            on conflict do nothing
+            """);
+        cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text(type) });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text(payload) });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text($"Parked behind an earlier dead-lettered message of {key}") });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text(key) });
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
     // A PostgreSQL text cannot hold a NUL character, and a tombstone has no value. Neither may stop a message from being

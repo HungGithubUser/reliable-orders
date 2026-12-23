@@ -1,3 +1,7 @@
+using System.Text;
+using Confluent.Kafka;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Orders.Api.Domain;
 using Orders.Api.Infrastructure;
 using Orders.Api.Messaging;
@@ -23,6 +27,57 @@ public class DeadLetterReplayTests(Infrastructure infra)
         Assert.Null(await projector.GetAsync(order, default));
     }
 
+    [Fact]
+    public async Task A_message_that_arrives_while_the_last_parked_one_is_being_resolved_is_applied()
+    {
+        var options = infra.NewKafkaOptions();
+        await KafkaTopics.EnsureAsync(options);
+        var projector = new OrderSummaryProjector(infra.Db);
+        var order = Guid.NewGuid();
+        var (first, payload) = await ParkOrderPlacedAsync(order);
+
+        // The replayer applied the parked OrderPlaced and is marking it resolved when OrderPaid arrives.
+        await projector.HandleAsync(first, nameof(OrderPlaced), payload, default);
+        await using var replayer = await infra.Db.OpenConnectionAsync();
+        await using var resolving = await replayer.BeginTransactionAsync();
+        await using (var resolve = new NpgsqlCommand("update dead_letters set resolved_at = now(), resolution = 'replayed' where message_id = $1", replayer, resolving))
+        {
+            resolve.Parameters.Add(new NpgsqlParameter { Value = first });
+            await resolve.ExecuteNonQueryAsync();
+        }
+
+        var second = Guid.NewGuid();
+        using (var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = options.BootstrapServers }).Build())
+            await producer.ProduceAsync(options.Topic, new Message<string, string>
+            {
+                Key = order.ToString(),
+                Value = EventSerializer.Serialize(new OrderPaid(order, "pay-1", DateTimeOffset.UtcNow)),
+                Headers = new Headers
+                {
+                    { MessageHeaders.MessageId, Encoding.UTF8.GetBytes(second.ToString()) },
+                    { MessageHeaders.Type, Encoding.UTF8.GetBytes(nameof(OrderPaid)) },
+                },
+            });
+        var consumer = new OrderEventsConsumer(options, projector, infra.Db, NullLogger<OrderEventsConsumer>.Instance);
+        await consumer.StartAsync(default);
+        try
+        {
+            // The consumer has decided (it parked the message) or waits for the replayer to finish.
+            await EventuallyAsync(async () => await infra.CountAsync("select count(*) from dead_letters where message_id = $1", second) == 1
+                || await infra.CountAsync("select count(*) from pg_stat_activity where wait_event_type = 'Lock' and query like '%into dead_letters%'") == 1);
+            await resolving.CommitAsync();
+
+            // Nothing is open for the order any more, so nobody will replay it: its next message must not stay parked.
+            await EventuallyAsync(async () => (await projector.GetAsync(order, default))?.Status == "Paid");
+            Assert.Equal(0, await infra.CountAsync("select count(*) from dead_letters where entity_key = $1 and resolved_at is null", order.ToString()));
+        }
+        finally
+        {
+            await consumer.StopAsync(default);
+            await infra.ExecuteAsync("update dead_letters set resolved_at = now() where resolved_at is null and entity_key = $1", order.ToString());
+        }
+    }
+
     private async Task<(Guid MessageId, string Payload)> ParkOrderPlacedAsync(Guid order)
     {
         var id = Guid.NewGuid();
@@ -30,5 +85,15 @@ public class DeadLetterReplayTests(Infrastructure infra)
         await infra.ExecuteAsync("insert into dead_letters (message_id, type, payload, error, entity_key) values ($1, $2, $3, 'boom', $4)",
             id, nameof(OrderPlaced), payload, order.ToString());
         return (id, payload);
+    }
+
+    private static async Task EventuallyAsync(Func<Task<bool>> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (!await condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("Condition not met in 30 s");
+            await Task.Delay(100);
+        }
     }
 }
