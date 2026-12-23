@@ -203,6 +203,7 @@ Most test projects here back one or more posts that explain the result in plain 
 
 - [RabbitMQ.Client 7: what happens to a message when your async handler throws](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-async-consumer-exception-unacked-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [RabbitMQ consumer timeout in .NET: tested on 4.1 and 4.4, and the late ack that raises no error](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-consumer-timeout-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [RabbitMQ dead-letter queues in .NET: setup, delayed retries, and why nack with requeue: true loops forever on RabbitMQ 4.3+](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-dead-letter-queue-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [RabbitMQ publisher confirms in .NET: what an unconfirmed publish hides, and what confirms really cost](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-publisher-confirms-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [What a RabbitMQ consumer crash redelivers, and what autoAck loses: tested in .NET](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-prefetch-consumer-crash-redelivery-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 

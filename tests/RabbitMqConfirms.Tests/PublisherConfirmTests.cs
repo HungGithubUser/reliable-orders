@@ -91,16 +91,23 @@ public sealed class PublisherConfirmTests(ITestOutputHelper output) : IAsyncLife
         for (var run = 1; run <= 2; run++)
         {
             output.WriteLine($"run {run}: no confirms {await TimeAsync(NoConfirms, count, batch: 1):F2} s");
-            output.WriteLine($"run {run}: await each confirm {await TimeAsync(Confirms, count, batch: 1):F2} s");
+            var classic = await TimeAsync(Confirms, count, batch: 1);
+            output.WriteLine($"run {run}: await each confirm {classic:F2} s");
             output.WriteLine($"run {run}: confirms, batches of 100 {await TimeAsync(Confirms, count, batch: 100):F2} s");
+
+            // A quorum queue syncs its log to disk before it confirms; a classic queue does not wait for that.
+            var quorum = await TimeAsync(Confirms, count, batch: 1, queueType: "quorum");
+            output.WriteLine($"run {run}: quorum queue, await each confirm {quorum:F2} s, {quorum / classic:F1} times the classic queue");
+            output.WriteLine($"run {run}: quorum queue, confirms, batches of 100 {await TimeAsync(Confirms, count, batch: 100, queueType: "quorum"):F2} s");
         }
     }
 
-    async Task<double> TimeAsync(CreateChannelOptions options, int count, int batch)
+    async Task<double> TimeAsync(CreateChannelOptions options, int count, int batch, string queueType = "classic")
     {
         var queue = $"bench-{Guid.NewGuid():N}";
         await using var setup = await _connection.CreateChannelAsync();
-        await setup.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+        await setup.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false,
+            arguments: new Dictionary<string, object?> { ["x-queue-type"] = queueType });
         await using var channel = await _connection.CreateChannelAsync(options);
 
         var stopwatch = Stopwatch.StartNew();
