@@ -153,6 +153,7 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
         for (var i = 0; i < 50 && await PassiveReady(admin, queue) < 1; i++) await Task.Delay(100);
 
         var deliveries = new List<Delivery>();
+        var times = new List<double>();  // seconds on the clock at each delivery, without the test's own waits
         var clock = Stopwatch.StartNew();
         var stoppedAtCap = false;
 
@@ -165,10 +166,11 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
                 await channel.BasicQosAsync(0, 1, false);
                 var got = new TaskCompletionSource<Delivery>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var consumer = new AsyncEventingBasicConsumer(channel);
-                consumer.ReceivedAsync += (_, ea) => { got.TrySetResult(Record(ea)); return Task.CompletedTask; };
+                var at = 0.0;
+                consumer.ReceivedAsync += (_, ea) => { at = clock.Elapsed.TotalSeconds; got.TrySetResult(Record(ea)); return Task.CompletedTask; };
                 await channel.BasicConsumeAsync(queue, autoAck: false, consumer);
                 var arrived = await Task.WhenAny(got.Task, Task.Delay(Quiet)) == got.Task;
-                if (arrived) deliveries.Add(got.Task.Result);
+                if (arrived) { deliveries.Add(got.Task.Result); times.Add(at); }
                 // The failure: give the delivery up without an ack.
                 if (failure == Failure.ConnectionAbort) { await connection.AbortAsync(); connection.Dispose(); }
                 else { await channel.CloseAsync(); channel.Dispose(); }
@@ -187,7 +189,7 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
             consumer.ReceivedAsync += async (_, ea) =>
             {
                 int n;
-                lock (gate) { deliveries.Add(Record(ea)); n = deliveries.Count; last.Restart(); }
+                lock (gate) { deliveries.Add(Record(ea)); times.Add(clock.Elapsed.TotalSeconds); n = deliveries.Count; last.Restart(); }
                 if (n >= Cap) { heldTag = ea.DeliveryTag; return; }  // stop the loop: leave it unacked for the test
                 if (failure == Failure.NackRequeue) await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true);
                 else await channel.BasicRejectAsync(ea.DeliveryTag, requeue: true);
@@ -220,6 +222,7 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
 
         output.WriteLine($"RabbitMQ {await Version(rabbit)}, {failure}, dead-letter {deadLetter}:");
         output.WriteLine($"  deliveries: {deliveries.Count}{(stoppedAtCap ? $" (test stopped at cap {Cap})" : "")} in {elapsed:0.0} s");
+        output.WriteLine($"  delivery times: first at {times[0]:0.000} s, last at {times[^1]:0.000} s, first to last {times[^1] - times[0]:0.000} s (the total above includes the test's waits)");
         output.WriteLine($"  redelivered flags: {deliveries.Count(d => d.Redelivered)} of {deliveries.Count}");
         output.WriteLine($"  first and last: {Summarise(deliveries)}");
         output.WriteLine($"  queues after (rabbitmqctl): {Show(state)}");
@@ -259,6 +262,8 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
     public record CrashWork(string Name);
 
     static readonly ConcurrentQueue<string> MtDeliveries = new();
+    static readonly ConcurrentQueue<double> MtTimes = new();  // seconds since the publish at each handler call
+    static readonly Stopwatch MtClock = new();
     static readonly SemaphoreSlim CrashStarted = new(0);
     static readonly SemaphoreSlim CrashRelease = new(0);
 
@@ -269,6 +274,7 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
     {
         public Task Consume(ConsumeContext<ThrowWork> context)
         {
+            MtTimes.Enqueue(MtClock.Elapsed.TotalSeconds);
             MtDeliveries.Enqueue(MtDelivery(context.ReceiveContext));
             throw new InvalidOperationException("handler failed");
         }
@@ -278,6 +284,7 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
     {
         public async Task Consume(ConsumeContext<CrashWork> context)
         {
+            MtTimes.Enqueue(MtClock.Elapsed.TotalSeconds);
             MtDeliveries.Enqueue(MtDelivery(context.ReceiveContext));
             CrashStarted.Release();
             await CrashRelease.WaitAsync();  // the test closes the connection while we are "working"
@@ -313,6 +320,7 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
     {
         var rabbit = brokers.For(version);
         MtDeliveries.Clear();
+        MtTimes.Clear();
         while (CrashStarted.CurrentCount > 0) CrashStarted.Wait();
         while (CrashRelease.CurrentCount > 0) CrashRelease.Wait();
         var queue = failure == MtFailure.HandlerThrows ? "mt-throws" : "mt-crash";
@@ -339,7 +347,9 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
         var busControl = provider.GetRequiredService<IBusControl>();
         await busControl.StartAsync();
         var clock = Stopwatch.StartNew();
+        MtClock.Restart();
         var closes = 0;
+        var lastCloseAt = 0.0;
 
         if (failure == MtFailure.HandlerThrows)
         {
@@ -354,6 +364,7 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
                 var r = await rabbit.ExecAsync(["rabbitmqctl", "close_all_connections", "simulated consumer crash"]);
                 Assert.Equal(0, r.ExitCode);
                 closes++;
+                lastCloseAt = clock.Elapsed.TotalSeconds;
                 CrashRelease.Release();  // the handler returns; its ack goes to a closed channel
             }
         }
@@ -366,6 +377,8 @@ public sealed class RabbitMqQuorumDeliveryLimitTests(RabbitMqQuorumDeliveryLimit
         var d = MtDeliveries.ToArray();
         output.WriteLine($"MassTransit on RabbitMQ {await Version(rabbit)}, {failure}:");
         output.WriteLine($"  handler calls: {d.Length} in {elapsed:0.0} s, connections closed by the test: {closes}");
+        var mt = MtTimes.ToArray();
+        output.WriteLine($"  handler call times since the publish: first at {mt[0]:0.0} s, last at {mt[^1]:0.0} s{(closes > 0 ? $", last connection close done at {lastCloseAt:0.0} s" : "")} (the total above includes the test's last wait)");
         output.WriteLine($"  first and last: {string.Join(", ", d.Select((x, i) => (x, i)).Where(t => t.i < 3 || t.i >= d.Length - 3).Select(t => $"#{t.i + 1} {t.x}"))}");
         output.WriteLine($"  queues after (rabbitmqctl): {Show(state)}");
         output.WriteLine($"  ready per passive declare: {passive}");

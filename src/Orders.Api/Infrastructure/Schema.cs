@@ -23,9 +23,28 @@ public sealed class Schema(NpgsqlDataSource db)
             type         text        not null,
             payload      jsonb       not null,
             created_at   timestamptz not null default now(),
-            published_at timestamptz null
+            published_at timestamptz null,
+            seq          bigint generated always as identity   -- the relay's order: the order the rows were inserted in
         );
-        create index if not exists outbox_unpublished on outbox (created_at, id) where published_at is null;
+        -- The relay publishes in seq order. created_at cannot be the order: now() is the transaction's start time, so
+        -- all rows of one transaction share it, and the id is a version 7 UUID, random within one millisecond.
+        -- seq is handed out at insert, not at commit. For one order that is still the right order: its transactions
+        -- insert the event first, and unique (stream_id, version) makes the second writer wait there for the first.
+        -- A database created before seq existed: number its rows in the old relay order, then continue from there.
+        do $$
+        begin
+            if not exists (select 1 from information_schema.columns
+                           where table_schema = current_schema() and table_name = 'outbox' and column_name = 'seq') then
+                alter table outbox add column seq bigint;
+                update outbox o set seq = n.seq
+                from (select id, row_number() over (order by created_at, id) as seq from outbox) n where n.id = o.id;
+                alter table outbox alter column seq set not null;
+                alter table outbox alter column seq add generated always as identity;
+                perform setval(pg_get_serial_sequence('outbox', 'seq'), (select coalesce(max(seq), 0) + 1 from outbox), false);
+            end if;
+        end $$;
+        drop index if exists outbox_unpublished;
+        create index if not exists outbox_unpublished_seq on outbox (seq) where published_at is null;
         -- Wake the relay when outbox rows commit, instead of waiting for its next poll. NOTIFY is delivered only when
         -- the inserting transaction commits (never for a rollback), and repeated notifications in one transaction
         -- collapse into one. Statement-level, so a 50-row insert sends one notification, not 50.

@@ -33,7 +33,7 @@ public class RelayConcurrencyTests(Infrastructure infra)
         while (await replicaB.PublishBatchAsync(1, default) > 0) { } // publish whatever is left
 
         var expected = new List<Guid>();
-        await using (var cmd = infra.Db.CreateCommand("select id from outbox where stream_id = $1 order by created_at, id"))
+        await using (var cmd = infra.Db.CreateCommand("select id from outbox where stream_id = $1 order by seq"))
         {
             cmd.Parameters.Add(new Npgsql.NpgsqlParameter { Value = id });
             await using var reader = await cmd.ExecuteReaderAsync();

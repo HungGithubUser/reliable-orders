@@ -120,7 +120,7 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
             select id, stream_id, type, payload::text
             from outbox
             where published_at is null
-            order by created_at, id
+            order by seq
             limit $1
             for update skip locked
             """, conn, tx))
