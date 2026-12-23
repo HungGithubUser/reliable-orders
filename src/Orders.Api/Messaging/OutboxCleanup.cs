@@ -10,12 +10,13 @@ namespace Orders.Api.Messaging;
 ///
 /// It also deletes old processed-message ids. Those must outlive every way a message can come back: broker
 /// redelivery, a consumer group reset to the earliest offset, a manual replay. Kafka keeps messages for 7 days by
-/// default (retention.ms), so 14 days leaves a margin; raise it if your topics keep data longer.
+/// default (retention.ms), but deletes whole segments, and a segment stays open for up to 7 more days (segment.ms): on a
+/// quiet topic a message can live for 14 days. 21 days leaves a margin; raise it if your topics keep data longer.
 /// </summary>
 public sealed class OutboxCleanup(NpgsqlDataSource db, ILogger<OutboxCleanup> log) : BackgroundService
 {
     public static readonly TimeSpan Retention = TimeSpan.FromDays(7); // long enough to investigate "was it sent?"
-    public static readonly TimeSpan ProcessedRetention = TimeSpan.FromDays(14); // must exceed topic retention
+    public static readonly TimeSpan ProcessedRetention = TimeSpan.FromDays(21); // must exceed topic retention + segment.ms
     private const int BatchSize = 1_000;
 
     protected override async Task ExecuteAsync(CancellationToken ct)

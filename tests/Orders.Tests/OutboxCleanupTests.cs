@@ -49,7 +49,8 @@ public class OutboxCleanupTests(Infrastructure infra)
         var recent = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
         await infra.ExecuteAsync("insert into processed_messages (consumer, message_id, processed_at) values ('cleanup-test', $1, $2), ('cleanup-test', $3, $4)",
-            old, now.AddDays(-20), recent, now.AddDays(-3)); // 3 days: Kafka may still redeliver it, the id must stay
+            // 15 days: with the defaults (segment.ms and retention.ms both 7 days) Kafka can keep a message for 14 days on a quiet topic.
+            old, now.AddDays(-22), recent, now.AddDays(-15));
 
         await new OutboxCleanup(infra.Db, NullLogger<OutboxCleanup>.Instance).DeleteProcessedBeforeAsync(now - OutboxCleanup.ProcessedRetention, default);
 
