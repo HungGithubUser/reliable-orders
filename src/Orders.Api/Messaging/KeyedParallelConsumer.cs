@@ -111,7 +111,7 @@ public sealed class KeyedParallelConsumer(
                     paused = true;
                     if (consumer.Consume(TimeSpan.Zero) is { IsPartitionEOF: false } early) // from a partition added in this very call
                     {
-                        _slots.Wait(ct);
+                        _slots.Wait(ct); // very rare. Until a slot comes free this thread does not poll, whatever pauseAfter is
                         Dispatch(early, ct);
                     }
                     StoreIfDue(consumer, ref lastStore);
