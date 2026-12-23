@@ -68,6 +68,8 @@ public sealed class Schema(NpgsqlDataSource db)
             if to_regclass('outbox_published') is null then -- for OutboxCleanup
                 create index outbox_published on outbox (published_at) where published_at is not null;
             end if;
+            -- In a database from before parked rows could be skipped, this index lacks the published_at condition. It works too,
+            -- and is only a little larger, so it is not rebuilt.
             if to_regclass('outbox_parked') is null then
                 create index outbox_parked on outbox (stream_id) where parked_at is not null and published_at is null;
             end if;
