@@ -17,15 +17,9 @@ public class RelayThroughputBenchmark(Infrastructure infra, ITestOutputHelper ou
 {
     private const int Orders = 2_000, EventsPerOrder = 5; // 10,000 outbox rows
 
-    [Fact]
+    [BenchmarkFact]
     public async Task Drain_a_backlog_sequential_vs_pipelined()
     {
-        if (Environment.GetEnvironmentVariable("ORDERS_BENCH") != "1")
-        {
-            output.WriteLine("Skipped: set ORDERS_BENCH=1 to run the relay benchmark.");
-            return;
-        }
-
         foreach (var (pipelined, batchSize, linger) in new (bool, int, double?)[] { (false, 100, 5), (false, 100, 0), (true, 100, 5), (true, 500, 5), (false, 100, 5), (false, 100, 0), (true, 100, 5), (true, 500, 5) })
         {
             var options = infra.NewKafkaOptions();

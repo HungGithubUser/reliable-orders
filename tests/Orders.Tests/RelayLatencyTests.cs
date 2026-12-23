@@ -147,15 +147,9 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
     /// Opt-in: ORDERS_BENCH=1. Latency with the default 200 ms polling versus LISTEN/NOTIFY, and what the NOTIFY
     /// trigger costs writers (PostgreSQL serializes the commits of transactions that sent a notification).
     /// </summary>
-    [Fact]
+    [BenchmarkFact]
     public async Task Benchmark_polling_vs_notify_latency_and_the_cost_of_notify_for_writers()
     {
-        if (Environment.GetEnvironmentVariable("ORDERS_BENCH") != "1")
-        {
-            output.WriteLine("Skipped: set ORDERS_BENCH=1 to run the relay latency benchmark.");
-            return;
-        }
-
         for (var run = 1; run <= 3; run++)
         {
             var polling = await MeasureAsync(new OutboxRelayOptions { ListenForNotifications = false, IdleWait = TimeSpan.FromMilliseconds(200) }, rows: 50);

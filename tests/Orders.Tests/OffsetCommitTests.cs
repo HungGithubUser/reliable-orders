@@ -119,15 +119,9 @@ public class OffsetCommitTests(Infrastructure infra, ITestOutputHelper output)
     /// Benchmark, not a correctness test: a synchronous Commit per message against StoreOffset with background commits.
     /// Run with ORDERS_BENCH=1.
     /// </summary>
-    [Fact]
+    [BenchmarkFact]
     public async Task Benchmark_commit_per_message_against_stored_offsets()
     {
-        if (Environment.GetEnvironmentVariable("ORDERS_BENCH") != "1")
-        {
-            output.WriteLine("Skipped: set ORDERS_BENCH=1 to run the offset commit benchmark.");
-            return;
-        }
-
         const int count = 5000;
         var topic = await CreateTopicWithMessagesAsync(count);
         for (var run = 1; run <= 2; run++)

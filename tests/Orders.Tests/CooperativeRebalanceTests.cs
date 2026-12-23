@@ -82,12 +82,9 @@ public class CooperativeRebalanceTests(Infrastructure infra, ITestOutputHelper o
         Assert.Empty(upgraded.Errors);
     }
 
-    [Fact]
+    [BenchmarkFact]
     public async Task Benchmark_longest_pause_of_the_first_consumer_while_a_second_joins()
     {
-        if (Environment.GetEnvironmentVariable("ORDERS_BENCH") != "1")
-            return; // timing only; run with ORDERS_BENCH=1
-
         for (var run = 1; run <= 2; run++)
             foreach (var strategy in new[] { PartitionAssignmentStrategy.Range, PartitionAssignmentStrategy.CooperativeSticky })
                 output.WriteLine($"run {run}: {strategy} longest gap {await LongestGapAsync(strategy):F0} ms");
