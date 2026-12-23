@@ -141,7 +141,17 @@ public sealed class Schema(NpgsqlDataSource db)
 
     public async Task EnsureAsync(CancellationToken ct = default)
     {
-        await using var conn = await db.OpenConnectionAsync(ct);
+        // Without a command timeout, only a TCP keepalive notices that the network dropped the connection. After two to three minutes
+        // the start fails and can be tried again. (Npgsql's own KeepAlive does not help: it sends nothing while a command runs.)
+        await using var template = db.CreateConnection();
+        await using var conn = await template.CloneWithAsync(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        {
+            TcpKeepAlive = true,
+            TcpKeepAliveTime = 30,
+            TcpKeepAliveInterval = 10,
+            Pooling = false,
+        }.ConnectionString, ct); // the clone keeps the data source's password
+        await conn.OpenAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         await using var cmd = new NpgsqlCommand(Sql, conn, tx);
         cmd.CommandTimeout = 0; // building an index on a large table can take minutes; a timeout would undo it, at every start again
