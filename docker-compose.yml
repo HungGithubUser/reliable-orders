@@ -1,5 +1,5 @@
 # Local PostgreSQL + Kafka for running the API (and, optionally, the tests) without Testcontainers.
-#   docker compose up -d
+#   docker compose up -d --wait
 #   dotnet run --project src/Orders.Api
 services:
   postgres:
@@ -32,3 +32,8 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
     ports:
       - "59092:59092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 > /dev/null"]
+      interval: 3s
+      timeout: 10s
+      retries: 30

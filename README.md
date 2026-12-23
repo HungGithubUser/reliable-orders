@@ -41,12 +41,12 @@ Writes are event-sourced: an order's state is a fold over its events, and decisi
 ## Run it
 
 ```bash
-docker compose up -d                      # PostgreSQL on 55432, Kafka on 59092
+docker compose up -d --wait               # PostgreSQL on 55432, Kafka on 59092
 dotnet run --project src/Orders.Api
 
 curl -X PUT  localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001 -H "Content-Type: application/json" -d '{"customerId":"c-1","amount":49.90}'
 curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment -H "Content-Type: application/json" -d '{"paymentId":"pay-1"}'
-curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
+curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001   # the read model lags a moment: a 404 just after the writes is normal
 ```
 
 ## Relay latency: polling vs LISTEN/NOTIFY, measured
@@ -87,7 +87,7 @@ The listening connection sends a keepalive every 2 s. Without one, a connection 
 
 ## Is it healthy? Health checks and metrics
 
-[`ReliabilityMonitor`](src/Orders.Api/Messaging/ReliabilityMonitor.cs) reads three numbers every 10 s: unpublished outbox rows, the age of the oldest one, and dead letters not yet replayed or skipped. They are exported as metrics (meter `Orders.Reliability`: `orders.outbox.unpublished`, `orders.outbox.oldest_unpublished_age`, `orders.dead_letters.open`) and drive the readiness check:
+[`ReliabilityMonitor`](src/Orders.Api/Messaging/ReliabilityMonitor.cs) reads three numbers every 10 s: unpublished outbox rows, the age of the oldest one, and dead letters not yet replayed or skipped. They are exported as metrics (meter `Orders.Reliability`: `orders.outbox.unpublished`, `orders.outbox.oldest_unpublished_age`, `orders.dead_letters.open`) and drive the readiness check. Consumer lag is not among them: take that from Kafka or your monitoring.
 
 ```bash
 curl localhost:5000/health/live    # 200 while the process runs: restarting it does not fix a database or broker outage
@@ -137,7 +137,7 @@ The suite covers the pure decisions, concurrency conflicts, outbox atomicity, th
 
 ## Write-ups: what each test project measured
 
-Each test project here backs one or more posts that explain the result in plain words. Each post says what was measured and on which versions.
+Most test projects here back one or more posts that explain the result in plain words. Each post says what was measured and on which versions.
 
 ### [AzureServiceBus.Tests](tests/AzureServiceBus.Tests)
 
@@ -217,7 +217,7 @@ Each test project here backs one or more posts that explain the result in plain 
 ## Trade-offs worth knowing
 
 - **At-least-once, not exactly-once.** The outbox guarantees a message is sent at least once; idempotent consumers make the duplicates harmless. That is cheaper and more portable than distributed transactions.
-- **One relay publishes at a time.** Every replica runs a relay, but a transaction-scoped advisory lock lets only one publish at a time, so two replicas cannot interleave one order's events (`RelayConcurrencyTests`). Throughput is therefore one relay's throughput; partition the outbox by stream if you outgrow it.
+- **One relay publishes at a time.** Every replica runs a relay, but a transaction-scoped advisory lock lets only one publish at a time, so two replicas cannot interleave one order's events (`RelayConcurrencyTests`). If PostgreSQL drops the relay's session in the middle of a batch, the lock is free while that relay still publishes: the next one then sends duplicates. Throughput is therefore one relay's throughput; partition the outbox by stream if you outgrow it.
 - **The relay orders by an identity column, not by time.** `outbox.seq` is handed out at insert. `created_at` is the transaction start time, so rows written in one transaction share it, and the version 7 UUID in `id` is random within a millisecond: ordering by `created_at, id` relayed 18, 70 and 103 of 200 five-event appends out of order in three runs (`OutboxOrderTests`). If you write the outbox with EF Core, make `seq` the primary key: EF Core sorts the inserts of one `SaveChanges` by key, so with the message id as the key `seq` follows the ids (197 to 199 of 200 saves out of order, `OutboxRowOrderTests`). A sequence number is not commit order across transactions, but one order's transactions queue on the unique `(stream_id, version)` before they take a number.
 - **Outbox cleanup.** [`OutboxCleanup`](src/Orders.Api/Messaging/OutboxCleanup.cs) deletes rows published more than 7 days ago, 1,000 at a time, every 10 minutes. Unpublished rows are never deleted, however old: they are a reason to alert, not garbage. Processed-message ids are deleted after 21 days, longer than Kafka can keep a message by default (7 days of retention, plus up to 7 days until its log segment is closed), so a redelivered message is still recognised.
 - **Read-your-writes.** The read model lags slightly behind commands. Clients that need their own write immediately can read the event stream or wait for the projection.
