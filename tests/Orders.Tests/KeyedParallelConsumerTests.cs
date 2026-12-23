@@ -203,7 +203,8 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         Assert.Equal(0, late);
     }
 
-    /// <summary>The broker freezes for longer than session.timeout.ms: the client gives its partitions up as lost.</summary>
+    /// <summary>The broker freezes for longer than session.timeout.ms: the client gives its partitions up as lost. When the broker works
+    /// again, the consumer gets them back and reads on, also if they were paused when they were lost.</summary>
     [Theory]
     [InlineData(64, 1)]  // free slots: the consumer thread is waiting for messages
     [InlineData(4, 15)]  // no free slot, the normal state with a backlog; the running handler ends after the partitions are lost
@@ -241,11 +242,11 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         {
             await kafka.UnpauseAsync();
         }
-        await cts.CancelAsync();
-        await run;
-
         output.WriteLine($"messages started: {atLoss} after 12 s without the broker, {later} after 18 s");
         Assert.Equal(atLoss, later);
+        await WaitUntilAsync(() => Volatile.Read(ref started) > later, TimeSpan.FromSeconds(60), () => "No message started after the broker came back");
+        await cts.CancelAsync();
+        await run;
     }
 
     /// <summary>All slots are busy for longer than max.poll.interval.ms. The consumer keeps polling, so it keeps its partitions.</summary>
@@ -336,6 +337,47 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         Assert.Equal(18, handled.Count);
         foreach (var key in handled.GroupBy(m => m.Key)) Assert.Equal([0, 1, 2], key.Select(m => m.Seq));
         Assert.Equal(18, Math.Max(0, CommittedOffset(group, topic, partition: 0)) + Math.Max(0, CommittedOffset(group, topic, partition: 1)));
+    }
+
+    /// <summary>The client keeps a partition paused after a rebalance has taken it away. When it comes back, it must be read again.</summary>
+    [Theory]
+    [InlineData(PartitionAssignmentStrategy.Range)]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky)]
+    public async Task A_partition_that_was_paused_when_it_moved_away_is_read_again_when_it_comes_back(PartitionAssignmentStrategy strategy)
+    {
+        const int partitions = 2, keys = 20;
+        var topic = await CreateTopicAsync(partitions);
+        await ProduceAsync(topic, keys, perKey: 1);
+        var config = Config($"g-{Guid.NewGuid():N}");
+        config.PartitionAssignmentStrategy = strategy;
+        var otherOwnsOne = new TaskCompletionSource();
+        var started = 0;
+        var handled = new ConcurrentDictionary<string, byte>();
+
+        using var cts = new CancellationTokenSource();
+        var run = new KeyedParallelConsumer(config, topic, async (r, ct) =>
+        {
+            Interlocked.Increment(ref started);
+            await otherOwnsOne.Task.WaitAsync(ct); // slow until the other consumer has joined, so both slots stay busy through the rebalance
+            handled.TryAdd(r.Message.Key, 0);
+        }, maxInFlight: 2, drainTimeout: TimeSpan.FromSeconds(1), pauseAfter: TimeSpan.FromMilliseconds(100)).RunAsync(cts.Token);
+        await WaitUntilAsync(() => Volatile.Read(ref started) == 2);
+        await Task.Delay(1000); // now both partitions are paused
+
+        using (var otherCts = new CancellationTokenSource())
+        {
+            var other = new KeyedParallelConsumer(config, topic, (_, ct) => Task.Delay(Timeout.Infinite, ct), // finishes nothing, so commits nothing
+                onAssigned: parts => { if (parts.Count > 0) otherOwnsOne.TrySetResult(); }).RunAsync(otherCts.Token);
+            await otherOwnsOne.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            await Task.Delay(2000); // the first consumer has free slots again and resumes the partition that it still has
+            await otherCts.CancelAsync();
+            await other;
+        }
+
+        await WaitUntilAsync(() => handled.Count == keys || run.IsCompleted, TimeSpan.FromSeconds(30), () => $"{handled.Count} of {keys} messages handled");
+        Assert.False(run.IsCompleted, $"The consumer stopped: {run.Exception?.InnerException?.Message}");
+        await cts.CancelAsync();
+        await run;
     }
 
     /// <summary>
@@ -465,12 +507,12 @@ public class KeyedParallelConsumerTests(Infrastructure infra, ITestOutputHelper 
         }
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan? timeout = null)
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan? timeout = null, Func<string>? state = null)
     {
         var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("Condition not met in time");
+            if (DateTime.UtcNow > deadline) throw new TimeoutException($"Condition not met in time. {state?.Invoke()}");
             await Task.Delay(50);
         }
     }

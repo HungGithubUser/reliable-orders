@@ -230,6 +230,9 @@ public sealed class KeyedParallelConsumer(
             Store(consumer, parts); // the client commits these when this handler returns, before the partitions move
         }
         lock (_gate) foreach (var p in parts) if (_partitions.Remove(p, out var s)) s.Released = true;
+        // The client remembers a pause even after the partition is gone. If the partition came back later, nobody would resume it.
+        // Not in the assigned handler: Resume throws there for a partition that this client has never had.
+        consumer.Resume(parts);
     }
 
     private static void WaitQuietly(Task[] tasks, TimeSpan timeout)
