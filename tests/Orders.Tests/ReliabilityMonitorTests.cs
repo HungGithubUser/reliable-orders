@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Orders.Api.Messaging;
 
 namespace Orders.Tests;
@@ -69,13 +70,34 @@ public class ReliabilityMonitorTests(Infrastructure infra)
         }
     }
 
-    [Fact]
-    public async Task A_monitor_that_cannot_read_the_database_reports_unhealthy()
+    [Theory]
+    [InlineData(false)] // the database was never readable since the start
+    [InlineData(true)]  // it was, and then it went away
+    public async Task A_monitor_that_cannot_read_the_database_reports_unhealthy(bool readOnce)
     {
-        var monitor = NewMonitor(out _); // never refreshed: as if every read since start had failed
+        await using var db = NpgsqlDataSource.Create(infra.PostgresConnectionString);
+        var clock = new ManualTime();
+        var monitor = new ReliabilityMonitor(db, clock, NullLogger<ReliabilityMonitor>.Instance,
+            new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>());
+        if (readOnce)
+        {
+            await monitor.RefreshAsync(default);
+            Assert.NotEqual(HealthStatus.Unhealthy, (await monitor.CheckHealthAsync(new HealthCheckContext())).Status);
+        }
+
+        await db.DisposeAsync(); // every read fails from here on
+        clock.Now += TimeSpan.FromSeconds(60);
+        await Assert.ThrowsAnyAsync<Exception>(() => monitor.RefreshAsync(default));
+
         var health = await monitor.CheckHealthAsync(new HealthCheckContext());
         Assert.Equal(HealthStatus.Unhealthy, health.Status);
         Assert.Contains("Database unreadable", health.Description);
+    }
+
+    private sealed class ManualTime : TimeProvider
+    {
+        public DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     [Fact]

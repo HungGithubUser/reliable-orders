@@ -23,11 +23,12 @@ public class RelayConcurrencyTests(Infrastructure infra)
         await store.AppendAsync(id, 1, [new OrderPaid(id, "pay-1", DateTimeOffset.UtcNow)], default);
 
         var published = new ConcurrentQueue<Guid>();
-        var replicaA = new OutboxRelay(infra.Db, new RecordingPublisher(published, TimeSpan.FromMilliseconds(500)), NullLogger<OutboxRelay>.Instance);
+        var publisherA = new RecordingPublisher(published, TimeSpan.FromMilliseconds(500));
+        var replicaA = new OutboxRelay(infra.Db, publisherA, NullLogger<OutboxRelay>.Instance);
         var replicaB = new OutboxRelay(infra.Db, new RecordingPublisher(published, TimeSpan.Zero), NullLogger<OutboxRelay>.Instance);
 
         var slow = replicaA.PublishBatchAsync(1, default); // takes OrderPlaced and publishes it slowly
-        await Task.Delay(100);
+        await publisherA.Started.Task.WaitAsync(TimeSpan.FromSeconds(10)); // it holds the lock now
         await replicaB.PublishBatchAsync(1, default);      // runs while replica A is still busy
         await slow;
         while (await replicaB.PublishBatchAsync(1, default) > 0) { } // publish whatever is left
@@ -44,8 +45,11 @@ public class RelayConcurrencyTests(Infrastructure infra)
 
     private sealed class RecordingPublisher(ConcurrentQueue<Guid> published, TimeSpan delay) : IMessagePublisher
     {
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public async Task PublishAsync(OutboxMessage message, CancellationToken ct)
         {
+            Started.TrySetResult();
             await Task.Delay(delay, ct);
             published.Enqueue(message.Id);
         }

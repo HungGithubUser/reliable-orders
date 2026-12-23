@@ -34,7 +34,8 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
             new OutboxRelayOptions { IdleWait = TimeSpan.FromSeconds(10) });
         await infra.ExecuteAsync("update outbox set published_at = now() where published_at is null");
         await relay.StartAsync(cts.Token);
-        await Task.Delay(500);
+        await using var listener = await infra.Db.OpenConnectionAsync(); // hears what the relay hears
+        await using (var listen = new NpgsqlCommand("listen outbox", listener)) await listen.ExecuteNonQueryAsync();
 
         var id = Guid.NewGuid();
         await using (var conn = await infra.Db.OpenConnectionAsync())
@@ -43,9 +44,13 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
             await InsertAsync(conn, tx, id);
             await tx.RollbackAsync();      // NOTIFY is transactional: a rolled-back insert sends nothing
         }
-        await Task.Delay(500);
+        var heardRollback = await listener.WaitAsync(TimeSpan.FromMilliseconds(500));
+        await PublishOneAsync(published);  // the same insert, committed
+        var heardCommit = await listener.WaitAsync(TimeSpan.FromSeconds(5));
         await relay.StopAsync(default);
 
+        Assert.False(heardRollback);
+        Assert.True(heardCommit);
         Assert.False(published.ContainsKey(id));
     }
 
@@ -66,6 +71,7 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
         await relay.StartAsync(default);
         try
         {
+            await WaitForListenerAsync(proxy);
             await Task.Delay(500); // let it reach its idle wait
             var before = await PublishOneAsync(published);
             Assert.Equal(1, proxy.CutListeners());
@@ -101,7 +107,8 @@ public class RelayLatencyTests(Infrastructure infra, ITestOutputHelper output)
         await relay.StartAsync(default);
         try
         {
-            await Task.Delay(500);
+            await WaitForListenerAsync(proxy);
+            await Task.Delay(500); // let it reach its idle wait
             proxy.ListenDelay = TimeSpan.FromSeconds(1); // the next LISTEN takes a second to reach the server
             Assert.Equal(1, proxy.CutListeners());
             await WaitForListenerAsync(proxy);

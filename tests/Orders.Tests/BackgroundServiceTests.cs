@@ -145,6 +145,8 @@ public class BackgroundServiceTests(Infrastructure infra, ITestOutputHelper outp
         var startAsyncTook = clock.Elapsed.TotalSeconds;
         output.WriteLine($"host.StartAsync took {startAsyncTook:F2} s; the service registered after it started at {next.StartedAt:F2} s");
         await host.StopAsync();
+        Assert.True(startAsyncTook < 2, $"StartAsync took {startAsyncTook:F2} s: it waited for the 3 s of blocking code");
+        Assert.InRange(next.StartedAt, 0, 2);
     }
 
     // ---------------------------------------------------------------------------------------------------------------

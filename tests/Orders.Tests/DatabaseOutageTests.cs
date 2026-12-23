@@ -5,6 +5,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Orders.Api.Domain;
 using Orders.Api.Infrastructure;
 using Orders.Api.Messaging;
@@ -23,6 +25,7 @@ public class DatabaseOutageTests : IAsyncLifetime
     private KafkaContainer _kafka = null!;
     private KafkaOptions _options = null!;
     private WebApplicationFactory<Program> _app = null!;
+    private readonly ConsumerFailures _consumerFailures = new();
 
     public async Task InitializeAsync()
     {
@@ -49,6 +52,7 @@ public class DatabaseOutageTests : IAsyncLifetime
             web.UseSetting("Kafka:BootstrapServers", _options.BootstrapServers);
             web.UseSetting("Kafka:Topic", _options.Topic);
             web.UseSetting("Kafka:ConsumerGroup", _options.ConsumerGroup);
+            web.ConfigureLogging(logging => logging.AddProvider(_consumerFailures));
             if (maxPollIntervalMs is { } ms)
             {
                 web.UseSetting("Kafka:MaxPollIntervalMs", ms.ToString());
@@ -70,6 +74,7 @@ public class DatabaseOutageTests : IAsyncLifetime
 
         await Task.Delay(TimeSpan.FromSeconds(15)); // a short outage: the consumer sees the message during it
 
+        Assert.True(_consumerFailures.Count > 0, "The consumer did not try to handle the message during the outage, so this proves nothing");
         Assert.False(lifetime.ApplicationStopping.IsCancellationRequested,
             "The service stopped because the database was unavailable for 15 seconds");
     }
@@ -189,6 +194,21 @@ public class DatabaseOutageTests : IAsyncLifetime
                 await Task.Delay(500);
             }
         }
+    }
+
+    /// <summary>Counts what OrderEventsConsumer logs when it could not handle a message it received.</summary>
+    private sealed class ConsumerFailures : ILoggerProvider, ILogger
+    {
+        private int _count;
+        public int Count => Volatile.Read(ref _count);
+        public ILogger CreateLogger(string category) => category == typeof(OrderEventsConsumer).FullName ? this : NullLogger.Instance;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => level >= LogLevel.Warning;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? ex, Func<TState, Exception?, string> formatter)
+        {
+            if (level >= LogLevel.Warning && ex is not ConsumeException) Interlocked.Increment(ref _count);
+        }
+        public void Dispose() { }
     }
 
     private async Task ProduceOrderPlacedAsync(Guid id)
