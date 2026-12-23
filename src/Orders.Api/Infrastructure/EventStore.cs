@@ -1,3 +1,4 @@
+using System.Text;
 using Npgsql;
 using Orders.Api.Domain;
 
@@ -8,6 +9,9 @@ public sealed class ConcurrencyException(Guid streamId, int expectedVersion)
 
 public sealed class EventStore(NpgsqlDataSource db)
 {
+    // Kafka's default limit is about 1 MB for the message with its key and headers. Lower this if your topic's is lower.
+    private const int MaxEventBytes = 900_000;
+
     public async Task<(OrderState State, int Version)> LoadAsync(Guid streamId, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand("select type, data::text from events where stream_id = $1 order by version");
@@ -43,6 +47,8 @@ public sealed class EventStore(NpgsqlDataSource db)
             version++;
             var type = EventSerializer.TypeName(e);
             var json = EventSerializer.Serialize(e);
+            // Refuse it here, where the client gets an error: once committed, Kafka would never accept it.
+            if (Encoding.UTF8.GetByteCount(json) > MaxEventBytes) throw new DomainException($"{type} is too large to publish");
 
             await using (var insertEvent = new NpgsqlCommand(
                 "insert into events (stream_id, version, type, data) values ($1, $2, $3, $4::jsonb)", conn, tx))

@@ -34,11 +34,18 @@ public sealed class KafkaOptions
 
 public sealed record OutboxMessage(Guid Id, Guid StreamId, string Type, string Payload);
 
+/// <summary>The broker or the client refuses this message and always will: sending it again cannot help.</summary>
+public sealed class MessageRejectedException(Guid messageId, string reason, Exception inner) : Exception(reason, inner)
+{
+    public Guid MessageId => messageId;
+}
+
 public interface IMessagePublisher
 {
     Task PublishAsync(OutboxMessage message, CancellationToken ct);
 
-    /// <summary>Publishes the batch in order and returns only when every message is confirmed; throws otherwise.</summary>
+    /// <summary>Publishes the batch in order and returns only when every message is confirmed; throws otherwise.
+    /// After a <see cref="MessageRejectedException"/>, every message before the rejected one is confirmed.</summary>
     async Task PublishManyAsync(IReadOnlyList<OutboxMessage> batch, CancellationToken ct)
     {
         foreach (var message in batch)
@@ -95,7 +102,19 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
     };
 
     public async Task PublishAsync(OutboxMessage m, CancellationToken ct) =>
-        await Guard(() => _producer.ProduceAsync(_options.Topic, ToKafka(m), ct));
+        await Guard(() => SendAsync(m, ct));
+
+    private async Task SendAsync(OutboxMessage m, CancellationToken ct)
+    {
+        try
+        {
+            await _producer.ProduceAsync(_options.Topic, ToKafka(m), ct);
+        }
+        catch (ProduceException<string, string> ex) when (ex.Error.Code == ErrorCode.MsgSizeTooLarge)
+        {
+            throw new MessageRejectedException(m.Id, ex.Error.Reason, ex);
+        }
+    }
 
     /// <summary>
     /// Pipelined mode trades a small ordering window for throughput. If the broker is unreachable for longer than
@@ -111,20 +130,36 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
             return;
         }
 
-        await Guard(async () =>
+        var confirmed = 0;
+        try
         {
-            // ProduceAsync only queues the message; librdkafka batches queued messages per partition.
-            // Idempotence keeps them in order per partition even with several requests in flight.
-            var deliveries = new Task[batch.Count];
-            for (var i = 0; i < batch.Count; i++)
+            await Guard(async () =>
             {
-                deliveries[i] = _producer.ProduceAsync(_options.Topic, ToKafka(batch[i]), ct);
-            }
+                // ProduceAsync only queues the message; librdkafka batches queued messages per partition.
+                // Idempotence keeps them in order per partition even with several requests in flight.
+                var deliveries = new List<Task>(batch.Count);
+                foreach (var m in batch)
+                {
+                    deliveries.Add(SendAsync(m, ct));
+                    if (deliveries[^1].IsFaulted) break; // the client itself refused it: queue nothing behind it
+                }
 
-            try { await Task.WhenAll(deliveries); }
-            catch { /* rethrown below, in batch order */ }
-            foreach (var delivery in deliveries) await delivery; // first failure wins; the relay then marks nothing
-        });
+                try { await Task.WhenAll(deliveries); }
+                catch { /* rethrown below, in batch order */ }
+                foreach (var delivery in deliveries) // first failure wins
+                {
+                    await delivery;
+                    confirmed++;
+                }
+            });
+        }
+        catch (MessageRejectedException)
+        {
+            // The broker refuses a whole request, so messages that are small enough fail with the same error, and the
+            // gapless guarantee then ends this producer. Send the rest one by one: that names the message to park.
+            Rebuild();
+            foreach (var m in batch.Skip(confirmed)) await PublishAsync(m, ct);
+        }
     }
 
     // After a fatal error (e.g. the gapless guarantee tripped) the producer cannot be used again: build a new one.
@@ -134,13 +169,18 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
         {
             await produce();
         }
-        catch (ProduceException<string, string> ex) when (ex.Error.IsFatal)
+        catch (ProduceException<string, string> ex) when (ex.Error.IsFatal || ex.Error.Code == ErrorCode.Local_GaplessGuarantee) // ProduceAsync reports that one without the fatal flag
         {
-            var broken = _producer;
-            _producer = Build(_options);
-            broken.Dispose();
+            Rebuild();
             throw;
         }
+    }
+
+    private void Rebuild()
+    {
+        var broken = _producer;
+        _producer = Build(_options);
+        broken.Dispose();
     }
 
     public void Dispose()

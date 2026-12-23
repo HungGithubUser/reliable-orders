@@ -127,8 +127,9 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
         var batch = new List<OutboxMessage>();
         await using (var select = new NpgsqlCommand("""
             select id, stream_id, type, payload::text
-            from outbox
+            from outbox o
             where published_at is null
+              and not exists (select 1 from outbox p where p.stream_id = o.stream_id and p.parked_at is not null)
             order by seq
             limit $1
             for update skip locked
@@ -147,15 +148,35 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
         // Publish in order; if any message fails, this throws and the whole batch stays unpublished
         // (the transaction rolls back), so per-order ordering survives a broker outage.
         // Messages that did reach Kafka are published again later: consumers deduplicate them.
-        await publisher.PublishManyAsync(batch, ct);
+        // A message Kafka will never accept is different: waiting for it would stop every order for good. It is parked,
+        // and the query above leaves out its order from then on, so that order keeps its sequence and the others flow.
+        var confirmed = batch.Select(m => m.Id).ToArray();
+        MessageRejectedException? rejected = null;
+        try
+        {
+            await publisher.PublishManyAsync(batch, ct);
+        }
+        catch (MessageRejectedException ex)
+        {
+            rejected = ex;
+            confirmed = confirmed.TakeWhile(id => id != ex.MessageId).ToArray();
+            log.LogError(ex, "Parking outbox row {MessageId}: Kafka will never accept it. Its order waits until the row is released", ex.MessageId);
+        }
 
         await using (var mark = new NpgsqlCommand("update outbox set published_at = now() where id = any($1)", conn, tx))
         {
-            mark.Parameters.Add(new NpgsqlParameter { Value = batch.Select(m => m.Id).ToArray() });
+            mark.Parameters.Add(new NpgsqlParameter { Value = confirmed });
             await mark.ExecuteNonQueryAsync(ct);
+        }
+        if (rejected is not null)
+        {
+            await using var park = new NpgsqlCommand("update outbox set parked_at = now(), park_reason = $2 where id = $1", conn, tx);
+            park.Parameters.Add(new NpgsqlParameter { Value = rejected.MessageId });
+            park.Parameters.Add(new NpgsqlParameter { Value = rejected.Message });
+            await park.ExecuteNonQueryAsync(ct);
         }
 
         await tx.CommitAsync(ct);
-        return batch.Count;
+        return batch.Count; // more than zero also when the first row was parked: the rows behind it can go now
     }
 }
