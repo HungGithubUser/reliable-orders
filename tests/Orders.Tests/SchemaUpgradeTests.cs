@@ -23,4 +23,27 @@ public class SchemaUpgradeTests(Infrastructure infra)
 
         await schema.WaitAsync(TimeSpan.FromSeconds(30));
     }
+
+    /// <summary>Skipping a parked message locks dead_letters, then processed_messages. The schema step must take them in the same order.</summary>
+    [Fact]
+    public async Task A_replica_that_starts_does_not_deadlock_with_a_skip()
+    {
+        await using var other = await infra.Db.OpenConnectionAsync();
+        await using var skip = await other.BeginTransactionAsync();
+        await using (var first = new NpgsqlCommand("update dead_letters set resolved_at = now() where message_id = gen_random_uuid()", other, skip))
+            await first.ExecuteNonQueryAsync();
+
+        var schema = new Schema(infra.Db).EnsureAsync();
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (await infra.CountAsync("select count(*) from pg_locks where not granted and relation = 'dead_letters'::regclass") == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The schema step never waited for the skip");
+            await Task.Delay(50);
+        }
+
+        await using (var second = new NpgsqlCommand("insert into processed_messages (consumer, message_id) values ('schema-test', gen_random_uuid())", other, skip))
+            await second.ExecuteNonQueryAsync();
+        await skip.CommitAsync();
+        await schema.WaitAsync(TimeSpan.FromSeconds(30));
+    }
 }

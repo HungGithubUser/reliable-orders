@@ -73,7 +73,6 @@ public sealed class Schema(NpgsqlDataSource db)
             processed_at timestamptz not null default now(),
             primary key (consumer, message_id)
         );
-        create index if not exists processed_messages_at on processed_messages (processed_at); -- for OutboxCleanup
 
         create table if not exists dead_letters (
             message_id uuid primary key,
@@ -92,6 +91,9 @@ public sealed class Schema(NpgsqlDataSource db)
         -- cannot be parked blocks its partition.
         drop index if exists dead_letters_open_by_key;
         create index if not exists dead_letters_open_by_key_hash on dead_letters using hash (entity_key) where resolved_at is null;
+
+        -- Down here on purpose: a skip locks dead_letters first and then processed_messages, so this step must do the same.
+        create index if not exists processed_messages_at on processed_messages (processed_at); -- for OutboxCleanup
 
         create table if not exists order_summaries (
             order_id    uuid primary key,
