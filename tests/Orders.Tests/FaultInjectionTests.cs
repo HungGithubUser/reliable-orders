@@ -107,7 +107,7 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
         await EventuallyAsync(orderId, s => s.Status == "Placed", TimeSpan.FromSeconds(60));
         foreach (var poisonId in poisonIds)
         {
-            Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1", poisonId));
+            await EventuallyAsync(() => infra.CountAsync("select count(*) from dead_letters where message_id = $1", poisonId), 1); // the order waited only for the one on its own partition
         }
     }
 
@@ -126,7 +126,7 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
         await EventuallyAsync(orderId, s => s.Status == "Placed", TimeSpan.FromSeconds(60));
         foreach (var poisonId in poisonIds)
         {
-            Assert.Equal(1, await infra.CountAsync("select count(*) from dead_letters where message_id = $1", poisonId));
+            await EventuallyAsync(() => infra.CountAsync("select count(*) from dead_letters where message_id = $1", poisonId), 1); // the order waited only for the one on its own partition
         }
     }
 
@@ -140,7 +140,7 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
         await PlaceAsync(orderId);
 
         await EventuallyAsync(orderId, s => s.Status == "Placed", TimeSpan.FromSeconds(60));
-        Assert.Equal(_options.Partitions, await infra.CountAsync("select count(*) from dead_letters where entity_key = $1 and error like 'Missing header%'", poisonKey));
+        await EventuallyAsync(() => infra.CountAsync("select count(*) from dead_letters where entity_key = $1 and error like 'Missing header%'", poisonKey), _options.Partitions);
     }
 
     [Fact]
