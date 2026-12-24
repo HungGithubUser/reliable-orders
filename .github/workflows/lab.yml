@@ -1,0 +1,127 @@
+name: mac-check
+on:
+  push:
+    branches: ['lab/mac-check']
+permissions:
+  contents: read
+concurrency:
+  group: mac-check
+  cancel-in-progress: true
+jobs:
+  docker:
+    name: docker ${{ matrix.run }}
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+      - name: Docker in a small Linux machine, rbenv
+        timeout-minutes: 25
+        run: |
+          mkdir -p ~/lima ~/.docker/cli-plugins "$RUNNER_TEMP/bin"
+          get() { curl -fsSL --retry 3 "$@"; }
+          get https://github.com/lima-vm/lima/releases/download/v2.3.2/lima-2.3.2-Darwin-x86_64.tar.gz | tar xz -C ~/lima
+          get https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz | tar xz -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/docker/docker" "$RUNNER_TEMP/bin/"
+          get -o ~/.docker/cli-plugins/docker-compose https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-darwin-x86_64
+          get -o ~/.docker/cli-plugins/docker-buildx https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.darwin-amd64
+          chmod +x ~/.docker/cli-plugins/*
+          git clone -q --depth 1 https://github.com/rbenv/rbenv.git ~/.rbenv; ln -s ~/.rbenv/bin/rbenv "$RUNNER_TEMP/bin/rbenv"
+          gem install rubocop minitest --silent
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"; export PATH=$RUNNER_TEMP/bin:$PATH
+          ~/lima/bin/limactl start --tty=false --cpus 3 --memory 6 --disk 40 --timeout 20m template:docker || { tail -40 ~/.lima/docker/serial*.log ~/.lima/docker/ha.stderr.log; exit 1; }
+          docker context create vm --docker "host=unix://$HOME/.lima/docker/sock/docker.sock"; docker context use vm; docker info | head -20
+      - run: /bin/bash verify.sh 0 /bin/bash mac-mini-check.sh --yes
+      - if: always()
+        run: docker ps -a; docker network ls; docker volume ls; docker images; docker system df
+  preinstalled:
+    name: preinstalled ${{ matrix.os }} ${{ matrix.run }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: /bin/bash --version | head -1; /bin/bash verify.sh 1 /bin/bash mac-mini-check.sh --yes
+  bare:
+    name: bare ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: only what a new Mac has, no developer tools
+        run: |
+          for d in /opt/homebrew /usr/local/bin /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/.rbenv" /Library/Developer/CommandLineTools /Applications/Xcode*.app; do [ -e "$d" ] && sudo mv "$d" "$d.away"; done
+          sudo xcode-select -r || true
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          xcode-select -p || true
+          /bin/bash verify.sh 1 /bin/bash mac-mini-check.sh --yes
+  behaviour:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: answer n, no answer, wrong option
+        run: |
+          echo n | /bin/bash mac-mini-check.sh && exit 1
+          /bin/bash mac-mini-check.sh </dev/null && exit 1
+          /bin/bash mac-mini-check.sh --help && exit 1
+          test ! -e ~/mac-mini-check
+      - name: someone else's folder is left alone
+        run: |
+          mkdir ~/mac-mini-check; echo mine > ~/mac-mini-check/keep
+          rc=0; /bin/bash mac-mini-check.sh --yes || rc=$?; test $rc = 2
+          test "$(ls -A ~/mac-mini-check)" = keep; rm -r ~/mac-mini-check
+      - name: docker that hangs, docker that is not running, old ruby
+        run: |
+          mkdir -p "$RUNNER_TEMP/fake"; cd "$RUNNER_TEMP/fake"
+          printf '#!/bin/sh\nexec sleep 300\n' > docker; chmod +x docker
+          s=$(date +%s); echo n | PATH=$PWD:/usr/bin:/bin:/usr/sbin:/sbin /bin/bash "$GITHUB_WORKSPACE/mac-mini-check.sh" | tee out; e=$(( $(date +%s) - s ))
+          echo "took $e s"; test $e -lt 60; grep 'not running' out
+          printf '#!/bin/sh\necho no daemon >&2; exit 1\n' > docker
+          echo n | PATH=$PWD:/usr/bin:/bin:/usr/sbin:/sbin /bin/bash "$GITHUB_WORKSPACE/mac-mini-check.sh" | tee out
+          grep 'not running' out; grep 'too old' out
+      - name: a sample that fails is reported, name taken out
+        run: |
+          cd "$RUNNER_TEMP/fake"
+          printf '#!/bin/sh\ncase "$*" in *run*) echo "error in $HOME by $(id -un) on $(hostname -s)"; exit 1;; *version*) echo 5;; *info*) echo 1, 2 CPUs;; *context*) echo unix:///nowhere;; esac\n' > docker
+          export PATH=$PWD:$PATH
+          cd "$GITHUB_WORKSPACE"; /bin/bash verify.sh 1 /bin/bash mac-mini-check.sh --yes
+          grep 'FAILED.*rails sample' ~/mac-mini-check/result.txt; grep 'error in ~ by (user)' ~/mac-mini-check/result.txt; grep 'FAILED.*.NET tests' ~/mac-mini-check/result.txt
+          rm -r ~/mac-mini-check
+      - name: Ctrl-C in the middle, in a real terminal, answer y
+        run: |
+          cat > "$RUNNER_TEMP/c.exp" <<'E'
+          set timeout 300
+          spawn /bin/bash mac-mini-check.sh
+          expect "y/N" { send "y\r" }
+          expect "Building" { sleep 5; send "\003" }
+          expect eof
+          exit [lindex [wait] 3]
+          E
+          rc=0; expect "$RUNNER_TEMP/c.exp" || rc=$?; test $rc = 130
+          cat ~/mac-mini-check/result.txt; grep 'Stopped before the end' ~/mac-mini-check/result.txt
+          sleep 3; ps -axo pid,command | grep -E 'dotnet build|caffeinate' | grep -v grep && exit 1
+          /bin/bash verify.sh 1 /bin/bash mac-mini-check.sh --yes
