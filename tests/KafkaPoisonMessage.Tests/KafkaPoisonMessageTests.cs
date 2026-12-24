@@ -218,15 +218,35 @@ public sealed class KafkaPoisonMessageTests(ITestOutputHelper output) : IAsyncLi
 
     // ---- helpers ------------------------------------------------------------------------------------------------
 
+    // On a slow CI runner a new admin client sometimes never finds the controller. Setup only: try again with a new client and a new topic name.
+    static async Task<T> WithRetryAsync<T>(Func<CreateTopicsOptions, Task<T>> createTopics)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await createTopics(new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(20) });
+            }
+            catch (KafkaException ex) when (ex.Error.Code == ErrorCode.Local_TimedOut && attempt < 3)
+            {
+                Console.WriteLine($"creating the topic timed out, attempt {attempt}");
+            }
+        }
+    }
+
     async Task<(string Topic, string Group)> SeedAsync(params int[] poisonAt)
     {
-        var topic = $"orders-{Guid.NewGuid():N}";
-        using (var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _bootstrap }).Build())
+        var topic = await WithRetryAsync(async options =>
+        {
+            var name = $"orders-{Guid.NewGuid():N}";
+            using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _bootstrap }).Build();
             await admin.CreateTopicsAsync(
             [
-                new TopicSpecification { Name = topic, NumPartitions = 1, ReplicationFactor = 1 },
-                new TopicSpecification { Name = topic + ".dlt", NumPartitions = 1, ReplicationFactor = 1 }
-            ]);
+                new TopicSpecification { Name = name, NumPartitions = 1, ReplicationFactor = 1 },
+                new TopicSpecification { Name = name + ".dlt", NumPartitions = 1, ReplicationFactor = 1 }
+            ], options);
+            return name;
+        });
         using var producer = new ProducerBuilder<string, byte[]>(new ProducerConfig { BootstrapServers = _bootstrap, Acks = Acks.All }).Build();
         for (var i = 0; i < MessageCount; i++)
         {

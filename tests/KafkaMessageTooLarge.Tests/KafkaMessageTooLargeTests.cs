@@ -384,14 +384,30 @@ public sealed class KafkaMessageTooLargeTests(ITestOutputHelper output) : IAsync
         return bytes;
     }
 
-    async Task<string> CreateTopicAsync(int? maxMessageBytes = null)
+    Task<string> CreateTopicAsync(int? maxMessageBytes = null) => WithRetryAsync(async options =>
     {
         var topic = $"orders-{Guid.NewGuid():N}";
         using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _bootstrap }).Build();
         var spec = new TopicSpecification { Name = topic, NumPartitions = 1, ReplicationFactor = 1 };
         if (maxMessageBytes is { } max) spec.Configs = new Dictionary<string, string> { ["max.message.bytes"] = max.ToString() };
-        await admin.CreateTopicsAsync([spec]);
+        await admin.CreateTopicsAsync([spec], options);
         return topic;
+    });
+
+    // On a slow CI runner a new admin client sometimes never finds the controller. Setup only: try again with a new client and a new topic name.
+    static async Task<T> WithRetryAsync<T>(Func<CreateTopicsOptions, Task<T>> createTopics)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await createTopics(new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(20) });
+            }
+            catch (KafkaException ex) when (ex.Error.Code == ErrorCode.Local_TimedOut && attempt < 3)
+            {
+                Console.WriteLine($"creating the topic timed out, attempt {attempt}");
+            }
+        }
     }
 
     async Task<string> TopicConfigAsync(string topic, string name)
