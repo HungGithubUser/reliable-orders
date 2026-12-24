@@ -50,8 +50,10 @@ public sealed class PoisonBrokers : IAsyncLifetime
 //   T: transient, throws on its first two calls, then succeeds;
 //   O: ok, never throws.
 // Every handler call is recorded with its time, GetRetryAttempt() and the MT-Redelivery-Count header. The queue's
-// ready/unacked counts are sampled with rabbitmqctl while it runs; the <queue>_error queue is polled with RabbitMQ.Client
-// and, at the end, every message in it is read with basic.get so its headers can be printed.
+// ready/unacked counts are sampled with rabbitmqctl while it runs (each sample has the time its call started and the time
+// it returned); its ready count is also read every 50 ms with RabbitMQ.Client, which stays quick on a busy machine. The
+// <queue>_error queue is polled with RabbitMQ.Client and, at the end, every message in it is read with basic.get so its
+// headers can be printed.
 public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, ITestOutputHelper output) : IClassFixture<PoisonBrokers>
 {
     public enum Config
@@ -209,29 +211,39 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
         await bus.Publish(new Work("P", poisonKind));
         await bus.Publish(new Work("T", "transient"));
         await bus.Publish(new Work("O", "ok"));
+        var publishedAt = Seconds();   // Publish waits for the broker's confirm: from here on all three are in the queue or with the consumer
 
-        // Sample the main queue with rabbitmqctl in the background (each call takes a few hundred ms).
+        // Sample the main queue with rabbitmqctl in the background. Each call starts a new process: a few hundred ms on a
+        // quiet machine, several seconds on a busy one. So every sample keeps the time its call started and the time it
+        // returned; the printed line shows a value when it changes, as "ready/unacked@started..returned".
         using var stopSampling = new CancellationTokenSource();
         var samples = new List<string>();
+        var ctlSamples = new List<(double From, double To, string Value)>();
         var sampler = Task.Run(async () =>
         {
             while (!stopSampling.IsCancellationRequested)
             {
-                var t = Now();
+                var (started, t) = (Seconds(), Now());
                 var line = (await Ctl(rabbit, "list_queues", "name", "messages_ready", "messages_unacknowledged"))
                     .Split("; ").Select(l => l.Split('\t')).FirstOrDefault(p => p[0] == queue);
                 if (line is { Length: 3 })
                 {
                     var value = $"{line[1]}/{line[2]}";
                     lock (samples)
-                        if (samples.Count == 0 || !samples[^1].StartsWith(value + "@")) samples.Add($"{value}@{t}");
+                    {
+                        ctlSamples.Add((started, Seconds(), value));
+                        if (samples.Count == 0 || !samples[^1].StartsWith(value + "@")) samples.Add($"{value}@{t}..{Now()}");
+                    }
                 }
             }
         });
 
         // Poll the error queue; record when its depth goes up. Settle when every message has succeeded or is in the
         // error queue and nothing has happened for 3 s, or after 25 s (32 s without the plugin).
+        // In the same loop, read the main queue's ready count over the open channel (queue.declare-ok counts ready
+        // messages only, not unacked ones).
         var errorArrivals = new List<string>();
+        var readySamples = new List<(double From, double To, uint Ready)>();
         var errorDepth = 0;
         var settleLimit = config == Config.DelayedRedeliveryWithoutPlugin ? 32 : 25;
         while (Seconds() < settleLimit)
@@ -240,10 +252,14 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
             try { depth = (await channel.QueueDeclarePassiveAsync(errorQueue)).MessageCount; }
             catch (OperationInterruptedException) { channel = await connection.CreateChannelAsync(); }  // not declared yet
             if (depth > errorDepth) { for (var i = errorDepth; i < depth; i++) errorArrivals.Add(Now()); errorDepth = (int)depth; Touch(); }
+            var readFrom = Seconds();
+            var ready = (await channel.QueueDeclarePassiveAsync(queue)).MessageCount;
+            readySamples.Add((readFrom, Seconds(), ready));
             if (Succeeded.Count + errorDepth >= 3 && Quiet() > TimeSpan.FromSeconds(3)) break;
             await Task.Delay(50);
         }
-        var settledAt = Now();
+        var settledSeconds = Seconds();
+        var settledAt = $"{settledSeconds:0.0}s";
         stopSampling.Cancel();
         await sampler;
         var queueAfter = await Ctl(rabbit, "list_queues", "name", "messages_ready", "messages_unacknowledged");
@@ -272,7 +288,7 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
 
         var warnings = Warnings.Skip(warningsAtStart).ToArray();
         output.WriteLine($"Case {config} (queue {queue}, prefetch {prefetch.Replace("\t", " ")}):");
-        output.WriteLine($"  calls:          P={CallCount.GetValueOrDefault("P")} T={CallCount.GetValueOrDefault("T")} O={CallCount.GetValueOrDefault("O")}");
+        output.WriteLine($"  calls:          P={CallCount.GetValueOrDefault("P")} T={CallCount.GetValueOrDefault("T")} O={CallCount.GetValueOrDefault("O")}{(config == Config.DelayedRedeliveryWithoutPlugin ? $" (P={Records.Count(r => r.Id == "P" && r.At <= settledSeconds)} up to settled@{settledAt}; the rest came during the queue reads and the bus stop after it)" : "")}");
         output.WriteLine($"  call timeline:  {string.Join("; ", Calls)}");
         output.WriteLine($"  succeeded:      {(Succeeded.IsEmpty ? "none" : string.Join(", ", Succeeded.OrderBy(s => s.Value).Select(s => $"{s.Key}@{s.Value}")))}");
         output.WriteLine($"  error queue:    {errors.Count} [{string.Join(", ", errors.Select((e, i) => $"{e.Id}@{(i < errorArrivals.Count ? errorArrivals[i] : "?")}"))}] settled@{settledAt}");
@@ -298,6 +314,26 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
         string Header(string id, string key) => errors.Single(e => e.Id == id).Headers.GetValueOrDefault(key, "absent");
         double ErrorAt(int i) => double.Parse(errorArrivals[i].TrimEnd('s'), System.Globalization.CultureInfo.InvariantCulture);
         var (pCalls, tCalls, oCalls) = (Count("P"), Count("T"), Count("O"));
+
+        // "0 ready and 3 unacked during P's retries", for the in-memory retry cases. The window runs from the third
+        // confirmed publish to P's last call; the caller has already asserted that T (and so O) starts after that call.
+        //  - RabbitMQ.Client: every read that lies inside the window shows 0 ready, and at least one of them was made
+        //    after P's first retry. In that window none of the three has been acked or moved: P is still being
+        //    retried, T and O have not been handled. So 0 ready means the consumer holds all three unacked.
+        //  - rabbitmqctl: every call that started and returned inside the window shows 0 ready and 3 unacked. On a busy
+        //    machine there may be no such call (one call can take longer than P's retries); the count is printed.
+        // A sample that only started inside the window proves nothing: it can show the queue after P has gone.
+        void AssertAllThreeHeldDuringPoisonRetries()
+        {
+            var (start, end) = (publishedAt, Last("P"));
+            var firstRetry = records.Where(r => r.Id == "P").ElementAt(1).At;
+            var readyInside = readySamples.Where(s => s.From >= start && s.To <= end).ToArray();
+            var ctlInside = ctlSamples.Where(s => s.From >= start && s.To <= end).ToArray();
+            output.WriteLine($"  during P's retries ({start:0.0}s to {end:0.0}s): {readyInside.Length} reads over AMQP, highest ready count {(readyInside.Length == 0 ? "none" : readyInside.Max(s => s.Ready).ToString())}; {ctlInside.Length} rabbitmqctl samples [{string.Join(", ", ctlInside.Select(s => s.Value).Distinct())}]");
+            Assert.Contains(readyInside, s => s.From >= firstRetry);
+            Assert.All(readyInside, s => Assert.Equal(0u, s.Ready));
+            Assert.All(ctlInside, s => Assert.Equal("0/3", s.Value));
+        }
 
         if (config != Config.DelayedRedeliveryWithoutPlugin)
         {
@@ -336,7 +372,7 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
                 Assert.InRange(Last("P") - First("P"), 2.9, 3.5);
                 Assert.True(First("T") >= Last("P"));
                 Assert.InRange(ErrorAt(0), 2.9, 4);
-                Assert.Contains(samples, s => s.StartsWith("0/3@"));   // all three held unacked during P's retries
+                AssertAllThreeHeldDuringPoisonRetries();
                 Assert.Equal(["O", "T"], Succeeded.Keys.Order().ToArray());
                 break;
 
@@ -346,7 +382,7 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
                 Assert.Equal("4", Header("P", "MT-Fault-RetryCount"));
                 Assert.InRange(Last("P") - First("P"), 3, 12);          // randomised intervals; measured 5.8 to 7.6 s over eight runs
                 Assert.True(First("T") >= Last("P"));
-                Assert.Contains(samples, s => s.StartsWith("0/3@"));
+                AssertAllThreeHeldDuringPoisonRetries();
                 break;
 
             case Config.RetryInterval3x1sIgnoreArgument:
@@ -368,7 +404,12 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
                 Assert.Equal([0, 1, 0, 1, 0, 1], records.Where(r => r.Id == "P").Select(r => r.Retry).ToArray());
                 Assert.Equal("2", Header("P", "MT-Redelivery-Count"));
                 Assert.Equal("2", Header("P", "MT-Fault-RetryCount"));
-                Assert.True(First("O") < 0.5, $"O first call at {First("O"):0.0}s");
+                // O does not wait behind P: it is handled before P's first redelivery comes back (the order of the calls,
+                // which does not depend on how long the three publishes took), and within 1 s of P's first call, which
+                // is less than the shortest redelivery delay.
+                Assert.True(Array.FindIndex(records, r => r.Id == "O") < Array.FindIndex(records, r => r.Id == "P" && r.Redelivery == 1),
+                    $"O first call at {First("O"):0.0}s, P first redelivered at {records.First(r => r.Id == "P" && r.Redelivery == 1).At:0.0}s");
+                Assert.True(First("O") - First("P") < 1, $"O first call at {First("O"):0.0}s, P at {First("P"):0.0}s");
                 Assert.Equal(1, records.Last(r => r.Id == "T").Redelivery);
                 Assert.InRange(Last("P") - First("P"), 2.9, 3.6);
                 Assert.Contains("x-delay", errors[0].Headers.Keys);
@@ -393,9 +434,14 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
                 Assert.Equal(0, tCalls + oCalls);
                 Assert.Empty(errors);
                 Assert.Empty(Succeeded);
-                // Two calls per round (Immediate(1)). Locally the 32 s window held two rounds (4 calls); on a slow CI
-                // runner (run 49973257188) a third round fell inside it (6 calls). Every round after the first is redelivered.
-                Assert.Contains(pCalls, new[] { 4, 6 });
+                // Two calls per round (Immediate(1)). The rounds are counted in the 32 s window only: the rabbitmqctl calls
+                // and the bus stop after it can take another 30 s on a busy machine, and the cycle goes on in that time
+                // (rounds at 42 s and 63 s in one run). Locally the window held two rounds (4 calls); on a slow CI runner
+                // (run 49973257188) a third round came at 22.1 s, inside it (6 calls). Every round after the first is
+                // redelivered, also after the window.
+                var pCallsInWindow = records.Count(r => r.Id == "P" && r.At <= settledSeconds);
+                Assert.Contains(pCallsInWindow, new[] { 4, 6 });
+                Assert.Equal(0, pCalls % 2);
                 Assert.Equal(pCalls - 2, records.Count(r => r.Redelivered));
                 Assert.InRange(records.First(r => r.Redelivered).At, 15, 30);
                 Assert.Contains(warnings, w => w.Contains("unknown exchange type"));

@@ -16,7 +16,7 @@ public sealed record RebalanceEvent(string Kind, List<int> Partitions, TimeSpan 
 
 /// <summary>What the rest of the group saw while one member was stopped and started again.</summary>
 public sealed record RestartResult(int Member, int OthersRevokedEvents, int OthersPartitionsRevoked, int OthersAssignedEvents,
-    double RestartedPartitionsGapMs, double OtherPartitionsGapMs)
+    double RestartedPartitionsGapMs, double OtherPartitionsGapMs, TimeSpan From, TimeSpan To)
 {
     public override string ToString() =>
         $"member {Member}: others saw {OthersRevokedEvents} revoked events ({OthersPartitionsRevoked} partitions), {OthersAssignedEvents} assigned events; " +
@@ -120,7 +120,8 @@ public sealed class Group : IAsyncDisposable
     readonly CancellationTokenSource _stopProducing = new();
     Task _producing = Task.CompletedTask;
 
-    public Stopwatch Clock { get; } = Stopwatch.StartNew();
+    static readonly Stopwatch SharedClock = Stopwatch.StartNew();   // one clock, so that two groups can be compared
+    public Stopwatch Clock => SharedClock;
     public ConcurrentQueue<(int Partition, TimeSpan At)> Consumed { get; } = new();
     public Member?[] Members { get; }
     IEnumerable<Member> Live => Members.OfType<Member>();
@@ -224,7 +225,7 @@ public sealed class Group : IAsyncDisposable
         var events = others.SelectMany((m, i) => m.Events.Skip(seen[i])).ToList();
         var revoked = events.Where(e => e.Kind == "revoked").ToList();
         return new RestartResult(index, revoked.Count, revoked.Sum(e => e.Partitions.Count), events.Count(e => e.Kind == "assigned"),
-            LongestGapMs(owned, from, to), LongestGapMs(Enumerable.Range(0, _partitions).Except(owned), from, to));
+            LongestGapMs(owned, from, to), LongestGapMs(Enumerable.Range(0, _partitions).Except(owned), from, to), from, to);
     }
 
     /// <summary>Stops one member for good and reports how long its partitions went unread before the others had them.</summary>

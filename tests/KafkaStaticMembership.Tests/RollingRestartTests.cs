@@ -70,9 +70,15 @@ public class StaticMembershipRollingRestartTests(ITestOutputHelper output) : Rol
     [InlineData(StopKind.DisposeOnly)]
     public async Task Static_members_restart_without_a_rebalance_whether_they_close_or_not(StopKind stop)
     {
+        // The same kind of group on the same broker and in the same process, but nobody restarts. On a busy machine it has gaps too.
+        await using var control = await Group.StartAsync(Bootstrap, staticMembership: true, SessionTimeoutMs);
+        var controlEvents = control.Members.Sum(m => m!.Events.Count);
         var results = await RollingRestartAsync(stop == StopKind.Close ? "static, Close" : "static, no Close", staticMembership: true, stop);
+        var controlGaps = results.Select(r => control.LongestGapMs(Enumerable.Range(0, 6), r.From, r.To)).ToList();
+        Output.WriteLine($"control group in the same three periods: longest gap {string.Join(", ", controlGaps.Select(g => $"{g:F0}"))} ms");
         Assert.All(results, r => Assert.Equal(0, r.OthersRevokedEvents + r.OthersAssignedEvents));
-        Assert.All(results, r => Assert.True(r.OtherPartitionsGapMs < 1000, r.ToString()));
+        Assert.Equal(controlEvents, control.Members.Sum(m => m!.Events.Count));   // the control group itself was left alone
+        Assert.All(results.Zip(controlGaps), x => Assert.True(x.First.OtherPartitionsGapMs < x.Second + 1000, $"{x.First}; control group {x.Second:F0} ms"));
         // Nobody else reads the restarting member's partitions while it is down.
         Assert.All(results, r => Assert.True(r.RestartedPartitionsGapMs >= Downtime.TotalMilliseconds, r.ToString()));
     }

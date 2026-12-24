@@ -11,8 +11,8 @@ namespace MassTransitOutbox.Tests;
 // What happens, with MassTransit 8.5 on a real RabbitMQ 4.1, when the broker goes away while a consumer is in the middle
 // of handling a message? Two messages are published; the consumer records that it started, works (Task.Delay that ignores
 // the token, like code that does not check it), records a side effect and returns. While both handlers are working:
-//  - the RabbitMQ application is stopped and started 10 s later (8 s of work);
-//  - the broker is frozen with docker pause for 20 s, default heartbeat (8 s of work: the ack is written during the freeze);
+//  - the RabbitMQ application is stopped and started 10 s later (8 s of work, or until it has stopped if that is later);
+//  - the broker is frozen with docker pause for 20 s, default heartbeat (8 s of work, or until the freeze has begun if that is later: the ack is written during the freeze);
 //  - the broker is frozen for 40 s with h.Heartbeat(5) (30 s of work: the client should give up on the connection,
 //    after about three missed 5 s heartbeats, before the handler finishes and acks).
 // No retry, redelivery or outbox is configured: MassTransit defaults. A second side-effect store, keyed by MessageId,
@@ -27,6 +27,7 @@ public sealed class RabbitMqConsumerOutageTests(ITestOutputHelper output) : IAsy
     public record Work(string Name);
 
     static TimeSpan WorkTime = TimeSpan.FromSeconds(8);
+    static TaskCompletionSource BrokerGone = new();  // set once the outage has begun
     static Stopwatch Clock = Stopwatch.StartNew();
     static readonly ConcurrentQueue<string> Timeline = new();
     static readonly ConcurrentQueue<(string Name, bool Redelivered)> Starts = new();
@@ -49,6 +50,8 @@ public sealed class RabbitMqConsumerOutageTests(ITestOutputHelper output) : IAsy
             Starts.Enqueue((context.Message.Name, redelivered));
             Note($"{context.Message.Name} started{(redelivered ? " (redelivered)" : "")}");
             await Task.Delay(WorkTime);  // the work; deliberately does not observe context.CancellationToken
+            // On a busy machine the outage can begin later than that, and the ack must not come before it. The limit only keeps a failed test from hanging.
+            await Task.WhenAny(BrokerGone.Task, Task.Delay(TimeSpan.FromMinutes(1)));
             SideEffects.Enqueue(context.Message.Name);
             IdempotentSideEffects.TryAdd(context.MessageId!.Value, context.Message.Name);
             Note($"{context.Message.Name} side effect{(context.CancellationToken.IsCancellationRequested ? " (token cancelled)" : "")}");
@@ -129,6 +132,7 @@ public sealed class RabbitMqConsumerOutageTests(ITestOutputHelper output) : IAsy
     {
         Timeline.Clear(); Starts.Clear(); SideEffects.Clear(); IdempotentSideEffects.Clear();
         ConsumeOutcomes.Clear(); ReceiveOutcomes.Clear(); Warnings.Clear(); ConnectionLog.Clear();
+        BrokerGone = new(TaskCreationOptions.RunContinuationsAsynchronously);
         WorkTime = TimeSpan.FromSeconds(outage == Outage.BrokerFrozenFor40sWith5sHeartbeat ? 30 : 8);
 
         var services = new ServiceCollection();
@@ -167,6 +171,7 @@ public sealed class RabbitMqConsumerOutageTests(ITestOutputHelper output) : IAsy
             var r = await _rabbit.ExecAsync(["rabbitmqctl", "stop_app"]);
             Assert.Equal(0, r.ExitCode);
             Note("broker app stopped");
+            BrokerGone.SetResult();
             await Task.Delay(TimeSpan.FromSeconds(10));
             var s = await _rabbit.ExecAsync(["rabbitmqctl", "start_app"]);
             Note($"broker app started (exit {s.ExitCode})");
@@ -175,6 +180,7 @@ public sealed class RabbitMqConsumerOutageTests(ITestOutputHelper output) : IAsy
         {
             await _rabbit.PauseAsync();
             Note("broker frozen");
+            BrokerGone.SetResult();
             await Task.Delay(TimeSpan.FromSeconds(outage == Outage.BrokerFrozenFor20s ? 20 : 40));
             await _rabbit.UnpauseAsync();
             Note("broker unfrozen");
@@ -230,6 +236,8 @@ public sealed class RabbitMqConsumerOutageTests(ITestOutputHelper output) : IAsy
             Assert.DoesNotContain(starts, s => s.Redelivered);
             Assert.Equal(2, SideEffects.Count);
             Assert.Equal(2, ReceiveOutcomes.Count(o => o.StartsWith("receive+ack ok")));
+            Assert.Equal(["ack ok", "ack ok"], Timeline.Select(e => e.Split('@')[0])
+                .SkipWhile(e => e != "broker frozen").TakeWhile(e => e != "broker unfrozen").Where(e => e == "ack ok"));
         }
         else
         {
