@@ -1,0 +1,2 @@
+# git apply fails if a patch is checked out with Windows line endings
+fixes/*.patch text eol=lf

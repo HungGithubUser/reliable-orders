@@ -1,0 +1,49 @@
+diff --git a/src/Orders.Api/Infrastructure/Cleanup.cs b/src/Orders.Api/Infrastructure/Cleanup.cs
+new file mode 100644
+index 0000000..c04d82e
+--- /dev/null
++++ b/src/Orders.Api/Infrastructure/Cleanup.cs
+@@ -0,0 +1,31 @@
++using Npgsql;
++
++namespace Orders.Api.Infrastructure;
++
++/// <summary>
++/// Deletes outbox rows 7 days after they were published. Unpublished rows stay, however old they are.
++/// Processed ids stay for 21 days: longer than Kafka can deliver the message again. Its default retention is 7 days, plus up
++/// to 7 more on a quiet topic.
++/// </summary>
++public sealed class Cleanup(NpgsqlDataSource db, ILogger<Cleanup> log) : BackgroundService
++{
++    protected override async Task ExecuteAsync(CancellationToken ct)
++    {
++        while (!ct.IsCancellationRequested)
++        {
++            try
++            {
++                await using var cmd = db.CreateCommand("""
++                    delete from outbox where published_at < now() - interval '7 days';
++                    delete from processed_messages where processed_at < now() - interval '21 days';
++                    """);
++                await cmd.ExecuteNonQueryAsync(ct);
++            }
++            catch (Exception ex) when (!ct.IsCancellationRequested)
++            {
++                log.LogWarning(ex, "Cleanup failed, trying again in an hour");
++            }
++            await Task.Delay(TimeSpan.FromHours(1), ct);
++        }
++    }
++}
+diff --git a/src/Orders.Api/Program.cs b/src/Orders.Api/Program.cs
+index 9ab9e87..31268a3 100644
+--- a/src/Orders.Api/Program.cs
++++ b/src/Orders.Api/Program.cs
+@@ -18,6 +18,7 @@ builder.Services.AddSingleton<OrderSummaryProjector>();
+ builder.Services.AddSingleton<IMessagePublisher, KafkaPublisher>();
+ builder.Services.AddHostedService<OutboxRelay>();
+ builder.Services.AddHostedService<OrderEventsConsumer>();
++builder.Services.AddHostedService<Cleanup>();
+ builder.Services.AddProblemDetails();
+ 
+ var app = builder.Build();

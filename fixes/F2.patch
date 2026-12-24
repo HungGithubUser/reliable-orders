@@ -1,0 +1,17 @@
+diff --git a/src/Orders.Api/Messaging/OutboxRelay.cs b/src/Orders.Api/Messaging/OutboxRelay.cs
+index cfd9ae3..fd5d898 100644
+--- a/src/Orders.Api/Messaging/OutboxRelay.cs
++++ b/src/Orders.Api/Messaging/OutboxRelay.cs
+@@ -37,6 +37,12 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
+         await using var conn = await db.OpenConnectionAsync(ct);
+         await using var tx = await conn.BeginTransactionAsync(ct);
+ 
++        // One active relay: the lock is held until this transaction ends, and other replicas skip the batch.
++        await using (var relayLock = new NpgsqlCommand("select pg_try_advisory_xact_lock(42)", conn, tx))
++        {
++            if (!(bool)(await relayLock.ExecuteScalarAsync(ct))!) return 0;
++        }
++
+         // FOR UPDATE SKIP LOCKED: a second relay instance skips rows the first one is busy with
+         // instead of publishing them twice or blocking.
+         var batch = new List<OutboxMessage>();

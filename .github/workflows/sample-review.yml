@@ -1,0 +1,46 @@
+name: Sample review
+
+on:
+  push:
+    branches: [sample-review]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.finding }}, ${{ matrix.code }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        finding: [F1, F2, F3, F4, F5, F6, F7]
+        code: [reviewed (test must fail), with its fix, main]
+    env:
+      FINDING: ${{ matrix.finding }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Apply the fix
+        if: matrix.code == 'with its fix'
+        run: git apply "fixes/$FINDING.patch"
+      - name: Use the service from main
+        if: matrix.code == 'main'
+        run: git restore --source=180ba6d --staged --worktree src
+      - run: dotnet build tests/SampleReview.Tests
+      - name: Test
+        if: matrix.code != 'reviewed (test must fail)'
+        run: dotnet test tests/SampleReview.Tests --no-build --filter "$FINDING" --logger "console;verbosity=detailed"
+      - name: Test, and check that it fails because of the finding
+        if: matrix.code == 'reviewed (test must fail)'
+        run: |
+          set -o pipefail
+          if dotnet test tests/SampleReview.Tests --no-build --filter "$FINDING" --logger "console;verbosity=detailed" | tee test.log; then
+            echo "The test passed, but the reviewed code has this finding"; exit 1
+          fi
+          grep "Finding $FINDING:" test.log

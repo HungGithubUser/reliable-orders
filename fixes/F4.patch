@@ -1,0 +1,47 @@
+diff --git a/src/Orders.Api/Messaging/OutboxAgeCheck.cs b/src/Orders.Api/Messaging/OutboxAgeCheck.cs
+new file mode 100644
+index 0000000..a4ca641
+--- /dev/null
++++ b/src/Orders.Api/Messaging/OutboxAgeCheck.cs
+@@ -0,0 +1,20 @@
++using Microsoft.Extensions.Diagnostics.HealthChecks;
++using Npgsql;
++
++namespace Orders.Api.Messaging;
++
++/// <summary>Degraded while the oldest unpublished outbox row is too old: the relay is stuck or the broker is down.
++/// Not Unhealthy: the API still accepts orders, and a 503 would take every replica out of the load balancer.</summary>
++public sealed class OutboxAgeCheck(NpgsqlDataSource db, IConfiguration config) : IHealthCheck
++{
++    public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
++    {
++        var limit = config.GetValue("Monitoring:OutboxAgeDegraded", TimeSpan.FromMinutes(2));
++        await using var cmd = db.CreateCommand(
++            "select coalesce(extract(epoch from now() - min(created_at)), 0)::float8 from outbox where published_at is null");
++        var age = TimeSpan.FromSeconds((double)(await cmd.ExecuteScalarAsync(ct))!);
++        return age > limit
++            ? HealthCheckResult.Degraded($"The oldest unpublished outbox row is {age.TotalSeconds:F0} s old")
++            : HealthCheckResult.Healthy();
++    }
++}
+diff --git a/src/Orders.Api/Program.cs b/src/Orders.Api/Program.cs
+index 9ab9e87..64ee17a 100644
+--- a/src/Orders.Api/Program.cs
++++ b/src/Orders.Api/Program.cs
+@@ -18,6 +18,7 @@ builder.Services.AddSingleton<OrderSummaryProjector>();
+ builder.Services.AddSingleton<IMessagePublisher, KafkaPublisher>();
+ builder.Services.AddHostedService<OutboxRelay>();
+ builder.Services.AddHostedService<OrderEventsConsumer>();
++builder.Services.AddHealthChecks().AddCheck<OutboxAgeCheck>("outbox-age");
+ builder.Services.AddProblemDetails();
+ 
+ var app = builder.Build();
+@@ -60,6 +61,8 @@ app.MapPost("/orders/{id:guid}/cancellation", async (Guid id, CancelOrder body,
+ app.MapGet("/orders/{id:guid}", async (Guid id, OrderSummaryProjector readModel, CancellationToken ct) =>
+     await readModel.GetAsync(id, ct) is { } summary ? Results.Ok(summary) : Results.NotFound());
+ 
++app.MapHealthChecks("/health/ready");
++
+ app.Run();
+ 
+ public sealed record PlaceOrder(string CustomerId, decimal Amount);

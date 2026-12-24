@@ -1,0 +1,157 @@
+diff --git a/src/Orders.Api/Infrastructure/Schema.cs b/src/Orders.Api/Infrastructure/Schema.cs
+index 275c7b7..839597b 100644
+--- a/src/Orders.Api/Infrastructure/Schema.cs
++++ b/src/Orders.Api/Infrastructure/Schema.cs
+@@ -39,6 +39,12 @@ public sealed class Schema(NpgsqlDataSource db)
+             error      text not null,
+             failed_at  timestamptz not null default now()
+         );
++        alter table dead_letters
++            add column if not exists key         text,
++            add column if not exists topic       text,
++            add column if not exists partition   int,
++            add column if not exists "offset"    bigint,
++            add column if not exists replayed_at timestamptz;
+ 
+         create table if not exists order_summaries (
+             order_id    uuid primary key,
+diff --git a/src/Orders.Api/Messaging/DeadLetterReplayer.cs b/src/Orders.Api/Messaging/DeadLetterReplayer.cs
+new file mode 100644
+index 0000000..aa19851
+--- /dev/null
++++ b/src/Orders.Api/Messaging/DeadLetterReplayer.cs
+@@ -0,0 +1,44 @@
++using Npgsql;
++using Orders.Api.ReadModel;
++
++namespace Orders.Api.Messaging;
++
++/// <summary>Applies the parked messages of one order (the Kafka key) in the order they arrived, after the cause is repaired.
++/// Safe to repeat: the projector ignores messages it already applied.</summary>
++public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjector projector)
++{
++    public async Task<bool> HasOpenAsync(string? key, CancellationToken ct)
++    {
++        if (key is null) return false;
++        await using var cmd = db.CreateCommand("select exists (select 1 from dead_letters where key = $1 and replayed_at is null)");
++        cmd.Parameters.Add(new NpgsqlParameter { Value = key });
++        return (bool)(await cmd.ExecuteScalarAsync(ct))!;
++    }
++
++    /// <summary>Stops with an exception at the first message that still fails, so nothing is applied out of order.</summary>
++    public async Task<int> ReplayAsync(string key, CancellationToken ct)
++    {
++        for (var replayed = 0; ; replayed++)
++        {
++            if (await NextAsync(key, ct) is not { } next) return replayed;
++            await projector.HandleAsync(next.Id, next.Type, next.Payload, ct);
++            await using var close = db.CreateCommand("update dead_letters set replayed_at = now() where message_id = $1");
++            close.Parameters.Add(new NpgsqlParameter { Value = next.Id });
++            await close.ExecuteNonQueryAsync(ct);
++        }
++    }
++
++    private async Task<(Guid Id, string Type, string Payload)?> NextAsync(string key, CancellationToken ct)
++    {
++        await using var cmd = db.CreateCommand("""
++            select message_id, type, payload
++            from dead_letters
++            where key = $1 and replayed_at is null
++            order by "offset"
++            limit 1
++            """);
++        cmd.Parameters.Add(new NpgsqlParameter { Value = key });
++        await using var reader = await cmd.ExecuteReaderAsync(ct);
++        return await reader.ReadAsync(ct) ? (reader.GetGuid(0), reader.GetString(1), reader.GetString(2)) : null;
++    }
++}
+diff --git a/src/Orders.Api/Messaging/OrderEventsConsumer.cs b/src/Orders.Api/Messaging/OrderEventsConsumer.cs
+index 7d22485..7bf1732 100644
+--- a/src/Orders.Api/Messaging/OrderEventsConsumer.cs
++++ b/src/Orders.Api/Messaging/OrderEventsConsumer.cs
+@@ -14,6 +14,7 @@ namespace Orders.Api.Messaging;
+ public sealed class OrderEventsConsumer(
+     KafkaOptions options,
+     OrderSummaryProjector projector,
++    DeadLetterReplayer deadLetters,
+     NpgsqlDataSource db,
+     ILogger<OrderEventsConsumer> log) : BackgroundService
+ {
+@@ -60,7 +61,7 @@ public sealed class OrderEventsConsumer(
+         if (!TryReadHeaders(message.Headers, out var messageId, out var type, out var problem))
+         {
+             log.LogError("Dead-lettering message at {Position}: {Problem}", result.TopicPartitionOffset, problem);
+-            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), type ?? "unknown", message.Value ?? "", problem, ct);
++            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), type ?? "unknown", message.Value ?? "", problem, result, ct);
+             return;
+         }
+ 
+@@ -68,6 +69,12 @@ public sealed class OrderEventsConsumer(
+         {
+             try
+             {
++                // Once a message of an order is parked, the later ones are parked behind it, so that a replay applies them in order.
++                if (await deadLetters.HasOpenAsync(message.Key, ct))
++                {
++                    await DeadLetterAsync(messageId, type, message.Value, "Waits behind an earlier dead letter of this order", result, ct);
++                    return;
++                }
+                 var applied = await projector.HandleAsync(messageId, type, message.Value, ct);
+                 if (!applied) log.LogInformation("Skipped duplicate message {MessageId}", messageId);
+                 return;
+@@ -81,7 +88,7 @@ public sealed class OrderEventsConsumer(
+             {
+                 // A poison message must not block the partition forever: park it and move on.
+                 log.LogError(ex, "Dead-lettering {MessageId} after {Attempts} attempts", messageId, attempt);
+-                await DeadLetterAsync(messageId, type, message.Value, ex.Message, ct);
++                await DeadLetterAsync(messageId, type, message.Value, ex.Message, result, ct);
+                 return;
+             }
+         }
+@@ -114,14 +121,21 @@ public sealed class OrderEventsConsumer(
+     private static Guid IdFromPosition(TopicPartitionOffset position) =>
+         new(MD5.HashData(Encoding.UTF8.GetBytes($"{position.Topic}/{position.Partition.Value}/{position.Offset.Value}")));
+ 
+-    private async Task DeadLetterAsync(Guid messageId, string type, string payload, string error, CancellationToken ct)
++    private async Task DeadLetterAsync(Guid messageId, string type, string payload, string error, ConsumeResult<string, string> source, CancellationToken ct)
+     {
+         await using var cmd = db.CreateCommand(
+-            "insert into dead_letters (message_id, type, payload, error) values ($1, $2, $3, $4) on conflict do nothing");
++            """
++            insert into dead_letters (message_id, type, payload, error, key, topic, partition, "offset")
++            values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing
++            """);
+         cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
+         cmd.Parameters.Add(new NpgsqlParameter { Value = type });
+         cmd.Parameters.Add(new NpgsqlParameter { Value = payload });
+         cmd.Parameters.Add(new NpgsqlParameter { Value = error });
++        cmd.Parameters.Add(new NpgsqlParameter { Value = (object?)source.Message.Key ?? DBNull.Value });
++        cmd.Parameters.Add(new NpgsqlParameter { Value = source.Topic });
++        cmd.Parameters.Add(new NpgsqlParameter { Value = source.Partition.Value });
++        cmd.Parameters.Add(new NpgsqlParameter { Value = source.Offset.Value });
+         await cmd.ExecuteNonQueryAsync(ct);
+     }
+ }
+diff --git a/src/Orders.Api/Program.cs b/src/Orders.Api/Program.cs
+index 9ab9e87..367660e 100644
+--- a/src/Orders.Api/Program.cs
++++ b/src/Orders.Api/Program.cs
+@@ -15,6 +15,7 @@ builder.Services.AddSingleton<Schema>();
+ builder.Services.AddSingleton<EventStore>();
+ builder.Services.AddSingleton<OrderCommands>();
+ builder.Services.AddSingleton<OrderSummaryProjector>();
++builder.Services.AddSingleton<DeadLetterReplayer>();
+ builder.Services.AddSingleton<IMessagePublisher, KafkaPublisher>();
+ builder.Services.AddHostedService<OutboxRelay>();
+ builder.Services.AddHostedService<OrderEventsConsumer>();
+@@ -60,6 +61,10 @@ app.MapPost("/orders/{id:guid}/cancellation", async (Guid id, CancelOrder body,
+ app.MapGet("/orders/{id:guid}", async (Guid id, OrderSummaryProjector readModel, CancellationToken ct) =>
+     await readModel.GetAsync(id, ct) is { } summary ? Results.Ok(summary) : Results.NotFound());
+ 
++// Operations: in a real service, put this behind admin authorization.
++app.MapPost("/admin/dead-letters/{key}/replay", async (string key, DeadLetterReplayer replayer, CancellationToken ct) =>
++    Results.Ok(new { replayed = await replayer.ReplayAsync(key, ct) }));
++
+ app.Run();
+ 
+ public sealed record PlaceOrder(string CustomerId, decimal Amount);

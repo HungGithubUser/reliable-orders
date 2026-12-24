@@ -1,0 +1,63 @@
+diff --git a/src/Orders.Api/Messaging/OrderEventsConsumer.cs b/src/Orders.Api/Messaging/OrderEventsConsumer.cs
+index 7d22485..eff6bef 100644
+--- a/src/Orders.Api/Messaging/OrderEventsConsumer.cs
++++ b/src/Orders.Api/Messaging/OrderEventsConsumer.cs
+@@ -38,8 +38,18 @@ public sealed class OrderEventsConsumer(
+             while (!ct.IsCancellationRequested)
+             {
+                 var result = consumer.Consume(ct);
+-                await HandleWithRetryAsync(result, ct);
+-                consumer.Commit(result);
++                try
++                {
++                    await HandleWithRetryAsync(result, ct);
++                    consumer.Commit(result);
++                }
++                catch (Exception ex) when (!ct.IsCancellationRequested)
++                {
++                    // An exception must not stop the host. Without the Seek, the next Consume would skip this message.
++                    log.LogError(ex, "Unexpected failure at {Position}, reading it again", result.TopicPartitionOffset);
++                    consumer.Seek(result.TopicPartitionOffset);
++                    await Task.Delay(TimeSpan.FromSeconds(5), ct);
++                }
+             }
+         }
+         catch (OperationCanceledException) when (ct.IsCancellationRequested)
+@@ -64,6 +74,7 @@ public sealed class OrderEventsConsumer(
+             return;
+         }
+ 
++        var outageRetries = 0;
+         for (var attempt = 1; ; attempt++)
+         {
+             try
+@@ -72,6 +83,15 @@ public sealed class OrderEventsConsumer(
+                 if (!applied) log.LogInformation("Skipped duplicate message {MessageId}", messageId);
+                 return;
+             }
++            catch (Exception ex) when (IsTransient(ex) && !ct.IsCancellationRequested)
++            {
++                // The database is unavailable. That is not the message's fault, so it is never dead-lettered for it:
++                // the partition waits as long as the outage lasts.
++                attempt--;
++                var delay = TimeSpan.FromMilliseconds(Math.Min(200 * Math.Pow(2, Math.Min(++outageRetries, 8)), 30_000));
++                log.LogWarning(ex, "Database unavailable while handling {MessageId}, retrying in {Delay}", messageId, delay);
++                await Task.Delay(delay, ct);
++            }
+             catch (Exception ex) when (attempt < MaxAttempts && !ct.IsCancellationRequested)
+             {
+                 log.LogWarning(ex, "Attempt {Attempt} failed for {MessageId}", attempt, messageId);
+@@ -87,6 +107,13 @@ public sealed class OrderEventsConsumer(
+         }
+     }
+ 
++    private static bool IsTransient(Exception ex) => ex switch
++    {
++        NpgsqlException { IsTransient: true } => true,
++        TimeoutException => true,
++        _ => ex.InnerException is { } inner && IsTransient(inner),
++    };
++
+     private static bool TryReadHeaders(Headers? headers, out Guid messageId, out string? type, out string problem)
+     {
+         messageId = Guid.Empty;

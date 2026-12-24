@@ -1,0 +1,12 @@
+diff --git a/src/Orders.Api/Messaging/Kafka.cs b/src/Orders.Api/Messaging/Kafka.cs
+index 7e0871a..117977d 100644
+--- a/src/Orders.Api/Messaging/Kafka.cs
++++ b/src/Orders.Api/Messaging/Kafka.cs
+@@ -41,6 +41,7 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
+             BootstrapServers = options.BootstrapServers,
+             Acks = Acks.All,            // wait for all in-sync replicas
+             EnableIdempotence = true,   // broker drops producer retries, and keeps per-partition order
++            MessageTimeoutMs = 30_000,  // default: 5 minutes; the relay's transaction stays open while it waits
+         }).Build();
+     }
+ 
