@@ -2,10 +2,15 @@ name: Sample review
 
 on:
   push:
-    branches: [sample-review]
+    branches: [lab/s13rev-workflow]
+    paths-ignore: ['**.md']
 
 permissions:
   contents: read
+
+concurrency:
+  group: sample-review
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -14,6 +19,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      max-parallel: 5 # leaves machines free for the repository's other builds
       matrix:
         finding: [F1, F2, F3, F4, F5, F6, F7]
         code: [reviewed (test must fail), with its fix, main]
@@ -22,7 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # for the commit from main
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
@@ -35,12 +42,15 @@ jobs:
       - run: dotnet build tests/SampleReview.Tests
       - name: Test
         if: matrix.code != 'reviewed (test must fail)'
-        run: dotnet test tests/SampleReview.Tests --no-build --filter "$FINDING" --logger "console;verbosity=detailed"
+        run: dotnet test tests/SampleReview.Tests --no-build --filter "$FINDING" --logger "console;verbosity=detailed" -- RunConfiguration.TreatNoTestsAsError=true
       - name: Test, and check that it fails because of the finding
         if: matrix.code == 'reviewed (test must fail)'
         run: |
           set -o pipefail
           if dotnet test tests/SampleReview.Tests --no-build --filter "$FINDING" --logger "console;verbosity=detailed" | tee test.log; then
             echo "The test passed, but the reviewed code has this finding"; exit 1
+          fi
+          if grep -E "^ *Passed SampleReview" test.log; then
+            echo "A part of the test passed, but the reviewed code has this finding"; exit 1
           fi
           grep "Finding $FINDING:" test.log

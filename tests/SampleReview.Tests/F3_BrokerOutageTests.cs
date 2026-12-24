@@ -17,9 +17,9 @@ public class F3_BrokerOutageTests(ITestOutputHelper output) : ReviewTest
 
         if (broker == "frozen") await Kafka.PauseAsync(); else await Kafka.StopAsync();
         await PlaceAsync(http, Guid.NewGuid());
-        Assert.True(await WithinAsync(20, async () => await RelayTransactionAsync() != default), "The relay did not start a transaction");
+        (DateTime Start, TimeSpan Age) transaction = default;
+        Assert.True(await WithinAsync(20, async () => (transaction = await RelayTransactionAsync()) != default), "The relay did not start a transaction");
 
-        var transaction = await RelayTransactionAsync();
         var watch = Stopwatch.StartNew();
         while (watch.Elapsed < TimeSpan.FromMinutes(6) && await RelayTransactionAsync() is var now && now.Start == transaction.Start)
         {

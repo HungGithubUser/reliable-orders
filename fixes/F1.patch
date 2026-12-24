@@ -1,29 +1,34 @@
 diff --git a/src/Orders.Api/Messaging/OrderEventsConsumer.cs b/src/Orders.Api/Messaging/OrderEventsConsumer.cs
-index 7d22485..eff6bef 100644
+index 7d22485..f236ed2 100644
 --- a/src/Orders.Api/Messaging/OrderEventsConsumer.cs
 +++ b/src/Orders.Api/Messaging/OrderEventsConsumer.cs
-@@ -38,8 +38,18 @@ public sealed class OrderEventsConsumer(
+@@ -37,9 +37,22 @@ public sealed class OrderEventsConsumer(
+         {
              while (!ct.IsCancellationRequested)
              {
-                 var result = consumer.Consume(ct);
+-                var result = consumer.Consume(ct);
 -                await HandleWithRetryAsync(result, ct);
 -                consumer.Commit(result);
++                ConsumeResult<string, string>? result = null;
 +                try
 +                {
++                    result = consumer.Consume(ct);
 +                    await HandleWithRetryAsync(result, ct);
 +                    consumer.Commit(result);
 +                }
-+                catch (Exception ex) when (!ct.IsCancellationRequested)
++                catch (Exception ex) when (!ct.IsCancellationRequested && ex is not KafkaException { Error.IsFatal: true })
 +                {
-+                    // An exception must not stop the host. Without the Seek, the next Consume would skip this message.
-+                    log.LogError(ex, "Unexpected failure at {Position}, reading it again", result.TopicPartitionOffset);
-+                    consumer.Seek(result.TopicPartitionOffset);
++                    // An exception must not stop the host, except a fatal Kafka error: this consumer cannot recover from that.
++                    // Without the Seek, the next Consume would skip this message.
++                    log.LogError(ex, "Unexpected failure at {Position}, reading it again", result?.TopicPartitionOffset);
++                    try { if (result is not null) consumer.Seek(result.TopicPartitionOffset); }
++                    catch (KafkaException e) when (!e.Error.IsFatal) { } // the partition was taken away: its next owner reads from the committed offset
 +                    await Task.Delay(TimeSpan.FromSeconds(5), ct);
 +                }
              }
          }
          catch (OperationCanceledException) when (ct.IsCancellationRequested)
-@@ -64,6 +74,7 @@ public sealed class OrderEventsConsumer(
+@@ -64,6 +77,7 @@ public sealed class OrderEventsConsumer(
              return;
          }
  
@@ -31,7 +36,7 @@ index 7d22485..eff6bef 100644
          for (var attempt = 1; ; attempt++)
          {
              try
-@@ -72,6 +83,15 @@ public sealed class OrderEventsConsumer(
+@@ -72,6 +86,15 @@ public sealed class OrderEventsConsumer(
                  if (!applied) log.LogInformation("Skipped duplicate message {MessageId}", messageId);
                  return;
              }
@@ -47,7 +52,7 @@ index 7d22485..eff6bef 100644
              catch (Exception ex) when (attempt < MaxAttempts && !ct.IsCancellationRequested)
              {
                  log.LogWarning(ex, "Attempt {Attempt} failed for {MessageId}", attempt, messageId);
-@@ -87,6 +107,13 @@ public sealed class OrderEventsConsumer(
+@@ -87,6 +110,13 @@ public sealed class OrderEventsConsumer(
          }
      }
  
