@@ -133,6 +133,50 @@ public class DeadLetterReplayTests(Infrastructure infra)
         }
     }
 
+    /// <summary>This can happen after partitions are added to the topic: the order's next event goes to another partition.</summary>
+    [Theory]
+    [InlineData(nameof(OrderPaid), "Paid")]
+    [InlineData(nameof(OrderCancelled), "Cancelled")]
+    public async Task An_event_that_arrives_before_its_order_is_parked_and_a_replay_applies_both(string type, string status)
+    {
+        var options = infra.NewKafkaOptions();
+        await KafkaTopics.EnsureAsync(options);
+        var projector = new OrderSummaryProjector(infra.Db);
+        var order = Guid.NewGuid();
+        OrderEvent early = type == nameof(OrderPaid)
+            ? new OrderPaid(order, "pay-1", DateTimeOffset.UtcNow)
+            : new OrderCancelled(order, "changed my mind", DateTimeOffset.UtcNow);
+        using (var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = options.BootstrapServers }).Build())
+            foreach (var (name, e) in new (string, OrderEvent)[] { (type, early), (nameof(OrderPlaced), new OrderPlaced(order, "c-1", 10m, DateTimeOffset.UtcNow)) })
+                await producer.ProduceAsync(options.Topic, new Message<string, string>
+                {
+                    Key = order.ToString(),
+                    Value = EventSerializer.Serialize(e),
+                    Headers = new Headers
+                    {
+                        { MessageHeaders.MessageId, Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()) },
+                        { MessageHeaders.Type, Encoding.UTF8.GetBytes(name) },
+                    },
+                });
+
+        var consumer = new OrderEventsConsumer(options, projector, infra.Db, NullLogger<OrderEventsConsumer>.Instance);
+        await consumer.StartAsync(default);
+        try
+        {
+            await EventuallyAsync(async () => await infra.CountAsync("select count(*) from dead_letters where entity_key = $1 and resolved_at is null", order.ToString()) == 2);
+
+            var result = await new DeadLetterReplayer(infra.Db, projector).ReplayAsync(order.ToString(), default);
+
+            Assert.Equal(new ReplayResult(2, null, null), result);
+            Assert.Equal(status, (await projector.GetAsync(order, default))?.Status);
+        }
+        finally
+        {
+            await consumer.StopAsync(default);
+            await infra.ExecuteAsync("update dead_letters set resolved_at = now() where resolved_at is null and entity_key = $1", order.ToString());
+        }
+    }
+
     private async Task<(Guid MessageId, string Payload)> ParkOrderPlacedAsync(Guid order)
     {
         var id = Guid.NewGuid();

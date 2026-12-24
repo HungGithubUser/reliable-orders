@@ -85,7 +85,7 @@ public class ReliabilityTests(Infrastructure infra)
             ? new OrderPaid(id, "pay-1", DateTimeOffset.UtcNow)
             : new OrderCancelled(id, "changed my mind", DateTimeOffset.UtcNow);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<OrderNotInReadModelException>(() =>
             new OrderSummaryProjector(infra.Db).HandleAsync(messageId, type, EventSerializer.Serialize(early), default));
 
         // Not recorded as processed: it can still be applied once OrderPlaced is there.

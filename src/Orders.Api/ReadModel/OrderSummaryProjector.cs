@@ -6,6 +6,9 @@ namespace Orders.Api.ReadModel;
 
 public sealed record OrderSummary(Guid OrderId, string CustomerId, decimal Amount, string Status, DateTimeOffset UpdatedAt);
 
+/// <summary>An event that changes an order arrived, but the read model does not have the order (yet).</summary>
+public sealed class OrderNotInReadModelException(string type) : Exception($"{type} for an order that is not in the read model");
+
 /// <summary>
 /// Idempotent consumer: the message id is recorded in the SAME transaction as the read-model change.
 /// A redelivered message finds its id already there and changes nothing.
@@ -52,7 +55,7 @@ public sealed class OrderSummaryProjector(NpgsqlDataSource db)
             // The consumer retries this 5 times (about 3 s) before it parks the message. That is slow if you rebuild the read model
             // from a topic that has already deleted many OrderPlaced events: rebuild it from the events table instead.
             if (changed == 0 && type != nameof(OrderPlaced))
-                throw new InvalidOperationException($"{type} for an order that is not in the read model");
+                throw new OrderNotInReadModelException(type);
         }
 
         await tx.CommitAsync(ct);

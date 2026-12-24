@@ -1,4 +1,5 @@
 using Npgsql;
+using Orders.Api.Domain;
 using Orders.Api.ReadModel;
 
 namespace Orders.Api.Messaging;
@@ -10,7 +11,9 @@ public sealed record ReplayResult(int Replayed, Guid? StoppedAt, string? Error);
 /// <summary>
 /// Day-2 tooling for parked messages. After the cause is fixed (a deploy, a data fix), an operator replays one order's
 /// parked messages: they are applied in the order they arrived, and replay stops at the first one that still fails,
-/// so the order is never applied out of order. A message that should never be applied (a malformed one, say) is skipped.
+/// so the order is never applied out of order. One exception: if a message fails only because its order is not in the read model,
+/// and OrderPlaced is parked behind it, OrderPlaced is applied first. Otherwise every replay would stop at that message.
+/// A message that should never be applied (a malformed one, say) is skipped.
 /// Replaying is safe to repeat: the projector ignores messages it already applied.
 /// </summary>
 public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjector projector)
@@ -37,13 +40,22 @@ public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjecto
         var replayed = 0;
         while (true) // re-read each time: the consumer may park more messages for this key while we replay
         {
-            var next = (await ListOpenAsync(key, ct)).FirstOrDefault();
+            var open = await ListOpenAsync(key, ct);
+            var next = open.FirstOrDefault();
             if (next is null) return new ReplayResult(replayed, null, null);
 
             bool applied;
             try
             {
-                applied = await projector.HandleAsync(next.MessageId, next.Type, next.Payload, ct);
+                try
+                {
+                    applied = await projector.HandleAsync(next.MessageId, next.Type, next.Payload, ct);
+                }
+                catch (OrderNotInReadModelException) when (open.FirstOrDefault(m => m.Type == nameof(OrderPlaced)) is { } placed)
+                {
+                    next = placed; // the event arrived before its order; it is tried again in the next round
+                    applied = await projector.HandleAsync(next.MessageId, next.Type, next.Payload, ct);
+                }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
