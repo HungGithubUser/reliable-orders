@@ -21,7 +21,7 @@ public sealed class KafkaOptions
     /// <summary>
     /// librdkafka linger.ms: how long the producer waits to fill a batch before sending (librdkafka default: 5).
     /// null = 0 for the sequential relay, which awaits every message and so has nothing to batch: with the default
-    /// 5 ms it paid 5 ms per message (about 160 msg/s instead of 1,800 to 2,300, see "Relay throughput" in the README);
+    /// 5 ms it paid 5 ms per message (under 200 msg/s instead of 2,400 to 5,400, see "Relay throughput" in the README);
     /// null = librdkafka default when pipelined.
     /// </summary>
     public double? LingerMs { get; set; }

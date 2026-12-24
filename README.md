@@ -64,7 +64,7 @@ The setting `Monitoring:OutboxAgeUnhealthy` is now called `Monitoring:OutboxAgeS
 
 ## Relay latency: polling vs LISTEN/NOTIFY, measured
 
-A trigger on `outbox` sends `NOTIFY outbox` (delivered only on commit), and the relay `LISTEN`s while idle, with a 5 s fallback poll ([`OutboxRelay`](src/Orders.Api/Messaging/OutboxRelay.cs), [`RelayLatencyTests`](tests/Orders.Tests/RelayLatencyTests.cs), benchmark opt-in with `ORDERS_BENCH=1`). Same machine as in "Relay throughput, measured" below, three runs of 50 rows each, PostgreSQL with `fsync`, `full_page_writes` and `synchronous_commit` on:
+A trigger on `outbox` sends `NOTIFY outbox` (delivered only on commit), and the relay `LISTEN`s while idle, with a 5 s fallback poll ([`OutboxRelay`](src/Orders.Api/Messaging/OutboxRelay.cs), [`RelayLatencyTests`](tests/Orders.Tests/RelayLatencyTests.cs), benchmark opt-in with `ORDERS_BENCH=1`). Three runs of 50 rows each on a 16-core Windows machine (WSL 2), PostgreSQL with `fsync`, `full_page_writes` and `synchronous_commit` on:
 
 | Relay waits by | Commit-to-publish latency |
 |---|---|
@@ -91,9 +91,9 @@ The listening connection sends a keepalive every 2 s. Without one, a connection 
 
 [`KeyedParallelConsumer`](src/Orders.Api/Messaging/KeyedParallelConsumer.cs) is a building block, not wired into the API (the projector is fast enough serially). [`KeyedParallelConsumerTests`](tests/Orders.Tests/KeyedParallelConsumerTests.cs) run it on a real broker:
 
-- 1,000 messages over 100 keys in **one** partition, 5 ms handler: 7.8 s with one message at a time, 0.31 s with 64 in flight (about 25x), every key still in order and never two messages of one key at once.
+- 1,000 messages over 100 keys in **one** partition, 5 ms handler: 5.3 to 5.5 s with one message at a time, 0.25 s with 64 in flight (21 to 22 times faster, six runs on GitHub's machines with 4 virtual processors), every key still in order and never two messages of one key at once.
 - A handler that hangs on offset 10 while 11..99 finish: the committed offset stays at 10; the next instance processes 10 and re-delivers 11..99 (duplicates, never loss).
-- A second instance joins mid-work (the last 600 messages are produced only once it owns partitions; it handled 212 to 764 of 1,500 over three runs): no key ran on both at once, every key stayed in order, nothing was lost.
+- A second instance joins mid-work (the last 600 messages are produced only once it owns partitions; it handled 212 to 716 of 1,500 over six runs): no key ran on both at once, every key stayed in order, nothing was lost.
 - After a drain timeout, lost partitions or a shutdown, no queued message starts. A handler that is still running at that moment can overlap with the next owner, so handlers must still be idempotent.
 - A second instance joins while the first one is stopping, as in a rolling deploy: none of the 40 messages finished during the stop is handled again. For that, the consumer keeps polling, with its partitions paused, until its handlers are done. Without the polling, the broker refused the last commit and all 40 were repeated.
 - When all slots have been busy for about 5 seconds, the consumer pauses its partitions and polls again. So it notices lost partitions even then, within about 5 seconds, and a handler slower than `max.poll.interval.ms` does not cost it the partitions (tested with a 12 s handler and a 6 s limit). A handler that never returns keeps its partition for good: give handlers a timeout and alert on consumer lag.
@@ -148,17 +148,17 @@ The suite covers the pure decisions, concurrency conflicts, outbox atomicity, th
 
 ## Relay throughput, measured
 
-`RelayThroughputBenchmark` drains a backlog of 10,000 outbox rows (2,000 orders x 5 events) into a real single-broker Kafka (`acks=all`, idempotent producer). Opt-in: `ORDERS_BENCH=1 dotnet test tests/Orders.Tests -c Release --filter RelayThroughputBenchmark` (PowerShell: `$env:ORDERS_BENCH=1` first). Six runs each, PostgreSQL with durable settings, on a 16-core Windows machine (WSL 2) with Kafka and PostgreSQL in local Docker containers, so the network round trip is well under a millisecond:
+`RelayThroughputBenchmark` drains a backlog of 10,000 outbox rows (2,000 orders x 5 events) into a real single-broker Kafka (`acks=all`, idempotent producer). Opt-in: `ORDERS_BENCH=1 dotnet test tests/Orders.Tests -c Release --filter RelayThroughputBenchmark` (PowerShell: `$env:ORDERS_BENCH=1` first). Six runs on GitHub's machines with 4 virtual processors, each setting twice per run. PostgreSQL has durable settings, and it runs with Kafka in containers on the same machine, so the network round trip is well under a millisecond:
 
 | Relay mode | linger.ms | Throughput |
 |---|---|---|
-| Sequential (await every message) | 5 (librdkafka default) | 156-163 msg/s |
-| Sequential | 0 | 1,800-2,300 msg/s |
-| Pipelined, batch 100 | 5 | 5,900-8,700 msg/s |
-| Pipelined, batch 500 | 5 | 20,500-29,300 msg/s |
+| Sequential (await every message) | 5 (librdkafka default) | 176-189 msg/s |
+| Sequential | 0 | 2,400-5,400 msg/s |
+| Pipelined, batch 100 | 5 | 10,200-12,800 msg/s |
+| Pipelined, batch 500 | 5 | 28,500-42,000 msg/s |
 
-- An awaited `ProduceAsync` waits out `linger.ms` every time, so a sequential relay with the default pays 5 ms per message. The relay now uses `linger.ms=0` when it is sequential (the default): about 13 times faster in these runs (medians), with no change to ordering.
-- Pipelining (`Kafka:PipelinedPublish=true`) queues the whole batch and then awaits every delivery report. It is faster again: about 4 times with batches of 100 and 13 times with batches of 500 (medians), and `PipelinedRelayOrderingTests` checks that per-order order holds on a real broker. The cost: if the broker is unreachable for longer than `message.timeout.ms`, message N of an order can time out while N+1 still gets through, and N is then re-published after N+1. librdkafka's `enable.gapless.guarantee` (turned on in this mode) does not cover timeouts. Use it only when consumers tolerate that, for example by checking per-order versions. This repo's projector does not: it refuses an `OrderPaid` that arrives before its `OrderPlaced`, and both end up in the dead letters.
+- An awaited `ProduceAsync` waits out `linger.ms` every time, so a sequential relay with the default pays 5 ms per message. The relay now uses `linger.ms=0` when it is sequential (the default): 14 to 29 times faster in these runs, depending on the machine, with no change to ordering.
+- Pipelining (`Kafka:PipelinedPublish=true`) queues the whole batch and then awaits every delivery report. It is faster again: 2 to 5 times with batches of 100 and 6 to 15 times with batches of 500, and `PipelinedRelayOrderingTests` checks that per-order order holds on a real broker. The cost: if the broker is unreachable for longer than `message.timeout.ms`, message N of an order can time out while N+1 still gets through, and N is then re-published after N+1. librdkafka's `enable.gapless.guarantee` (turned on in this mode) does not cover timeouts. Use it only when consumers tolerate that, for example by checking per-order versions. This repo's projector does not: it refuses an `OrderPaid` that arrives before its `OrderPlaced`, and both end up in the dead letters.
 - On a real network the sequential numbers drop with the round trip (1 ms RTT caps it near 1,000 msg/s); pipelining is far less sensitive to it.
 
 ## Write-ups: what each test project measured
@@ -223,9 +223,9 @@ Most test projects here back one or more posts that explain the result in plain 
 - [Leader election with a PostgreSQL advisory lock in .NET: which connection holds it matters](https://hunggithubuser.github.io/reliable-backend/blog/postgresql-advisory-lock-leader-election-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [Npgsql transient errors in .NET: what IsTransient really covers, and the two retry traps](https://hunggithubuser.github.io/reliable-backend/blog/npgsql-transient-errors-retries-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [Npgsql when PostgreSQL stops answering: a 30-second timeout that takes 60 seconds, and a COMMIT that failed but committed](https://hunggithubuser.github.io/reliable-backend/blog/npgsql-frozen-postgresql-timeouts-commit-dotnet.html?utm_source=github&utm_campaign=readme-posts)
-- [One line took my .NET outbox relay from 170 to 4,000 Kafka messages a second](https://hunggithubuser.github.io/reliable-backend/blog/kafka-outbox-relay-linger-ms-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [One line made my .NET Kafka outbox relay over 10 times faster](https://hunggithubuser.github.io/reliable-backend/blog/kafka-outbox-relay-linger-ms-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [Outbox relay latency in .NET: polling vs PostgreSQL LISTEN/NOTIFY, measured](https://hunggithubuser.github.io/reliable-backend/blog/outbox-listen-notify-dotnet.html?utm_source=github&utm_campaign=readme-posts)
-- [Per-key parallel Kafka consumers in .NET: 25x throughput without breaking order or losing offsets](https://hunggithubuser.github.io/reliable-backend/blog/kafka-parallel-consumer-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Per-key parallel Kafka consumers in .NET: over 20x throughput without breaking order or losing offsets](https://hunggithubuser.github.io/reliable-backend/blog/kafka-parallel-consumer-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [PostgreSQL as a job queue in .NET: FOR UPDATE SKIP LOCKED, measured](https://hunggithubuser.github.io/reliable-backend/blog/postgresql-job-queue-skip-locked-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [The outbox pattern in .NET without a framework (and the 3 bugs it prevents)](https://hunggithubuser.github.io/reliable-backend/blog/outbox-pattern-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [The outbox relay that silently skips messages: sequence ids and commit order in PostgreSQL](https://hunggithubuser.github.io/reliable-backend/blog/outbox-commit-order-postgresql.html?utm_source=github&utm_campaign=readme-posts)
