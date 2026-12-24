@@ -53,7 +53,8 @@ public static class Shop
     public const string Queue = "orders-placed";
     public const string Schema = "wolverine";
 
-    public static IHost BuildHost(string postgres, string amqp, SendMode mode, ILoggerProvider? logs = null)
+    public static IHost BuildHost(string postgres, string amqp, SendMode mode, ILoggerProvider? logs = null,
+        bool publisherConfirms = false)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
@@ -66,7 +67,13 @@ public static class Shop
             opts.ServiceName = "orders";
             opts.UseRuntimeCompilation();
 
-            opts.UseRabbitMq(new Uri(amqp)).AutoProvision();
+            var rabbit = opts.UseRabbitMq(new Uri(amqp)).AutoProvision();
+            if (publisherConfirms)
+                rabbit.ConfigureChannelCreation(o =>
+                {
+                    o.PublisherConfirmationsEnabled = true;          // default: false
+                    o.PublisherConfirmationTrackingEnabled = true;   // default: false
+                });
             var subscriber = opts.PublishMessage<OrderPlaced>().ToRabbitQueue(Queue);
 
             if (mode == SendMode.DurableOutbox)
