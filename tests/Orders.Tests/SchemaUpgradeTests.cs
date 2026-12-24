@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Npgsql;
 using Orders.Api.Domain;
 using Orders.Api.Infrastructure;
+using Orders.Api.Messaging;
 using Orders.Api.ReadModel;
 
 namespace Orders.Tests;
@@ -151,6 +152,32 @@ public class SchemaUpgradeTests(Infrastructure infra)
         var payload = EventSerializer.Serialize(new OrderPlaced(order, "c-1", 10m, DateTimeOffset.UtcNow));
         Assert.False(await projector.HandleAsync(skipped, nameof(OrderPlaced), payload, default));
         Assert.Null(await projector.GetAsync(order, default));
+    }
+
+    /// <summary>In a database of its own, because the other tests share theirs.</summary>
+    [Fact]
+    public async Task A_message_parked_before_its_position_was_stored_survives_the_upgrade_and_can_be_replayed()
+    {
+        var name = "schema_" + Guid.NewGuid().ToString("N");
+        await infra.ExecuteAsync($"create database {name}");
+        await using var db = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(infra.PostgresConnectionString) { Database = name });
+        await new Schema(db).EnsureAsync();
+        Guid order = Guid.NewGuid(), message = Guid.NewGuid();
+        await using (var old = db.CreateCommand($"""
+            alter table dead_letters drop column if exists kafka_topic, drop column if exists kafka_partition, drop column if exists kafka_offset;
+            insert into dead_letters (message_id, type, payload, error, entity_key)
+            values ('{message}', 'OrderPlaced', '{EventSerializer.Serialize(new OrderPlaced(order, "c-1", 10m, DateTimeOffset.UtcNow))}', 'boom', '{order}')
+            """)) await old.ExecuteNonQueryAsync();
+
+        await new Schema(db).EnsureAsync();
+        await new Schema(db).EnsureAsync(); // and the next start finds nothing to do
+
+        var projector = new OrderSummaryProjector(db);
+        var replayer = new DeadLetterReplayer(db, projector);
+        var parked = Assert.Single(await replayer.ListOpenAsync(order.ToString(), default));
+        Assert.Equal((message, null, null, null), (parked.MessageId, parked.Topic, parked.Partition, parked.Offset));
+        Assert.Equal(new ReplayResult(1, null, null), await replayer.ReplayAsync(order.ToString(), default));
+        Assert.Equal("Placed", (await projector.GetAsync(order, default))?.Status);
     }
 
     /// <summary>Skipping a parked message locks dead_letters, then processed_messages. An upgrade must take them in the same order.</summary>

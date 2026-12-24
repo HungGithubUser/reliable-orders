@@ -117,6 +117,14 @@ public sealed class Schema(NpgsqlDataSource db)
                     add column resolved_at timestamptz, -- set when replayed or skipped
                     add column resolution  text;        -- 'replayed' | 'skipped'
             end if;
+            -- Where the message is in Kafka. Null in rows from before these columns existed.
+            if not exists (select 1 from information_schema.columns
+                           where table_schema = current_schema() and table_name = 'dead_letters' and column_name = 'kafka_offset') then
+                alter table dead_letters
+                    add column kafka_topic     text,
+                    add column kafka_partition int,
+                    add column kafka_offset    bigint;
+            end if;
             -- A hash index, because a B-tree refuses values over about 2,700 bytes. Kafka does not limit a key, and a message that
             -- cannot be parked blocks its partition.
             if to_regclass('dead_letters_open_by_key_hash') is null then

@@ -28,7 +28,11 @@ builder.Services.AddHostedService<OrderEventsConsumer>();
 builder.Services.AddSingleton(builder.Configuration.GetSection("Monitoring").Get<ReliabilityMonitorOptions>() ?? new ReliabilityMonitorOptions());
 builder.Services.AddSingleton<ReliabilityMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ReliabilityMonitor>());
-builder.Services.AddHealthChecks().AddCheck<ReliabilityMonitor>("messaging", tags: ["ready"]);
+builder.Services.AddSingleton<ConsumerLagMonitor>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ConsumerLagMonitor>());
+builder.Services.AddHealthChecks()
+    .AddCheck<ReliabilityMonitor>("messaging", tags: ["ready"])
+    .AddCheck<ConsumerLagMonitor>("consumer", tags: ["ready"]);
 builder.Services.AddProblemDetails();
 
 var app = builder.Build();
@@ -93,7 +97,7 @@ app.MapPost("/admin/dead-letters/messages/{messageId:guid}/skip", async (Guid me
 
 // Liveness only says the process runs: restarting pods does not fix a database or broker outage.
 // Readiness reports the messaging numbers: 503 when the database cannot be read, 200 with "Degraded" when events are late or
-// stopped leaving the service, or parked rows or dead letters wait. Scrape the same numbers as metrics from the "Orders.Reliability" meter.
+// stopped leaving the service, parked rows or dead letters wait, or the consumer is stuck. Scrape the same numbers as metrics from the "Orders.Reliability" meter.
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {

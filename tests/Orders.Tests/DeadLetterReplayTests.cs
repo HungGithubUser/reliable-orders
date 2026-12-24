@@ -177,6 +177,50 @@ public class DeadLetterReplayTests(Infrastructure infra)
         }
     }
 
+    /// <summary>With the position you can find the message in the topic, and see what came before and after it.</summary>
+    [Fact]
+    public async Task A_parked_message_shows_where_it_is_in_Kafka()
+    {
+        var options = infra.NewKafkaOptions();
+        await KafkaTopics.EnsureAsync(options);
+        var projector = new OrderSummaryProjector(infra.Db);
+        Guid order = Guid.NewGuid(), other = Guid.NewGuid();
+        var positions = new List<(string?, int?, long?)>();
+        using (var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = options.BootstrapServers }).Build())
+            foreach (var (key, type, value) in new (Guid, string?, string)[]
+            {
+                (other, nameof(OrderPlaced), EventSerializer.Serialize(new OrderPlaced(other, "c-1", 10m, DateTimeOffset.UtcNow))), // not parked
+                (order, nameof(OrderPlaced), "{ this is not json"),                                                                  // fails
+                (order, nameof(OrderPaid), EventSerializer.Serialize(new OrderPaid(order, "pay-1", DateTimeOffset.UtcNow))),         // parked behind it
+                (order, null, "{}"),                                                                                                 // cannot be identified
+            })
+            {
+                var headers = new Headers { { MessageHeaders.MessageId, Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()) } };
+                if (type is not null) headers.Add(MessageHeaders.Type, Encoding.UTF8.GetBytes(type));
+                var sent = await producer.ProduceAsync(new TopicPartition(options.Topic, 2), new Message<string, string> { Key = key.ToString(), Value = value, Headers = headers });
+                positions.Add((sent.Topic, sent.Partition.Value, sent.Offset.Value));
+            }
+
+        var consumer = new OrderEventsConsumer(options, projector, infra.Db, NullLogger<OrderEventsConsumer>.Instance);
+        await consumer.StartAsync(default);
+        try
+        {
+            await EventuallyAsync(async () => await infra.CountAsync("select count(*) from dead_letters where entity_key = $1 and resolved_at is null", order.ToString()) == 3);
+            var replayer = new DeadLetterReplayer(infra.Db, projector);
+
+            var open = await replayer.ListOpenAsync(order.ToString(), default);
+            Assert.Equal(positions.Skip(1), open.Select(m => (m.Topic, m.Partition, m.Offset)));
+
+            var result = await replayer.ReplayAsync(order.ToString(), default);
+            Assert.Equal((open[0].MessageId, $"{options.Topic}/2/1"), (result.StoppedAt, result.Position));
+        }
+        finally
+        {
+            await consumer.StopAsync(default);
+            await infra.ExecuteAsync("update dead_letters set resolved_at = now() where resolved_at is null and entity_key = $1", order.ToString());
+        }
+    }
+
     private async Task<(Guid MessageId, string Payload)> ParkOrderPlacedAsync(Guid order)
     {
         var id = Guid.NewGuid();

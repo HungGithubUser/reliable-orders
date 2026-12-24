@@ -82,7 +82,7 @@ public sealed class OrderEventsConsumer(
         if (!TryReadHeaders(message.Headers, out var messageId, out var type, out var problem))
         {
             log.LogError("Dead-lettering message at {Position}: {Problem}", result.TopicPartitionOffset, problem);
-            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), message.Key, type ?? "unknown", message.Value, problem, ct);
+            await DeadLetterAsync(IdFromPosition(result.TopicPartitionOffset), message.Key, type ?? "unknown", message.Value, problem, result.TopicPartitionOffset, ct);
             return;
         }
 
@@ -91,7 +91,7 @@ public sealed class OrderEventsConsumer(
         // failed one; other orders on the partition keep flowing. DeadLetterReplayer applies them in order later.
         if (message.Key is { } key && await HasOpenDeadLettersAsync(key, ct))
         {
-            if (await ParkBehindOpenAsync(messageId, key, type, message.Value, ct))
+            if (await ParkBehindOpenAsync(messageId, key, type, message.Value, result.TopicPartitionOffset, ct))
             {
                 log.LogWarning("Parking {MessageId}: an earlier message of {Key} is dead-lettered", messageId, key);
                 return;
@@ -126,7 +126,7 @@ public sealed class OrderEventsConsumer(
                 if (DateTime.UtcNow - slowSince > options.ParkSlowMessageAfter)
                 {
                     log.LogError(ex, "Dead-lettering {MessageId}: it timed out for {Period} while the database answered", messageId, options.ParkSlowMessageAfter);
-                    await DeadLetterAsync(messageId, message.Key, type, message.Value, $"Its statements timed out for {options.ParkSlowMessageAfter}: {ex.Message}", ct);
+                    await DeadLetterAsync(messageId, message.Key, type, message.Value, $"Its statements timed out for {options.ParkSlowMessageAfter}: {ex.Message}", result.TopicPartitionOffset, ct);
                     return;
                 }
                 outageRetries++;
@@ -145,7 +145,7 @@ public sealed class OrderEventsConsumer(
 
                 // A poison message must not block the partition forever: park it and move on.
                 log.LogError(ex, "Dead-lettering {MessageId} after {Attempts} attempts", messageId, attempts);
-                await DeadLetterAsync(messageId, message.Key, type, message.Value, ex.Message, ct);
+                await DeadLetterAsync(messageId, message.Key, type, message.Value, ex.Message, result.TopicPartitionOffset, ct);
                 return;
             }
         }
@@ -224,11 +224,11 @@ public sealed class OrderEventsConsumer(
     /// resolving that one wait for this insert, and the other way round: without it, the replay could report the order
     /// done while this message is parked behind it, and nobody would replay it.</summary>
     /// <returns>false if no earlier message is open any more, or this one is parked already.</returns>
-    private async Task<bool> ParkBehindOpenAsync(Guid messageId, string key, string type, string? payload, CancellationToken ct)
+    private async Task<bool> ParkBehindOpenAsync(Guid messageId, string key, string type, string? payload, TopicPartitionOffset position, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand("""
-            insert into dead_letters (message_id, type, payload, error, entity_key)
-            select $1, $2, $3, $4, $5
+            insert into dead_letters (message_id, type, payload, error, entity_key, kafka_topic, kafka_partition, kafka_offset)
+            select $1, $2, $3, $4, $5, $6, $7, $8
             from (select 1 from dead_letters where entity_key = $5 and resolved_at is null order by parked_seq limit 1 for update) still_open
             on conflict do nothing
             """);
@@ -237,6 +237,7 @@ public sealed class OrderEventsConsumer(
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(payload) });
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text($"Parked behind an earlier dead-lettered message of {key}") });
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(key) });
+        AddPosition(cmd, position);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
@@ -244,15 +245,23 @@ public sealed class OrderEventsConsumer(
     // parked: the partition would wait for it forever.
     private static string Text(string? s) => (s ?? "").Replace('\0', '\uFFFD');
 
-    private async Task DeadLetterAsync(Guid messageId, string? key, string type, string? payload, string error, CancellationToken ct)
+    private async Task DeadLetterAsync(Guid messageId, string? key, string type, string? payload, string error, TopicPartitionOffset position, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand(
-            "insert into dead_letters (message_id, type, payload, error, entity_key) values ($1, $2, $3, $4, $5) on conflict do nothing");
+            "insert into dead_letters (message_id, type, payload, error, entity_key, kafka_topic, kafka_partition, kafka_offset) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing");
         cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(type) });
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(payload) });
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(error) });
         cmd.Parameters.Add(new NpgsqlParameter { Value = key is null ? DBNull.Value : Text(key) });
+        AddPosition(cmd, position);
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static void AddPosition(NpgsqlCommand cmd, TopicPartitionOffset position)
+    {
+        cmd.Parameters.Add(new NpgsqlParameter { Value = position.Topic });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = position.Partition.Value });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = position.Offset.Value });
     }
 }

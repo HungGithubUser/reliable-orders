@@ -4,9 +4,12 @@ using Orders.Api.ReadModel;
 
 namespace Orders.Api.Messaging;
 
-public sealed record ParkedMessage(Guid MessageId, long Seq, string Type, string Payload, string Error, DateTimeOffset FailedAt);
+/// <summary>Topic, Partition and Offset are null if the message was parked before they were stored.</summary>
+public sealed record ParkedMessage(Guid MessageId, long Seq, string Type, string Payload, string Error, DateTimeOffset FailedAt,
+    string? Topic, int? Partition, long? Offset);
 
-public sealed record ReplayResult(int Replayed, Guid? StoppedAt, string? Error);
+/// <param name="Position">Where the message that stopped the replay is in Kafka: topic/partition/offset.</param>
+public sealed record ReplayResult(int Replayed, Guid? StoppedAt, string? Error, string? Position = null);
 
 /// <summary>
 /// Day-2 tooling for parked messages. After the cause is fixed (a deploy, a data fix), an operator replays one order's
@@ -21,7 +24,7 @@ public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjecto
     public async Task<IReadOnlyList<ParkedMessage>> ListOpenAsync(string key, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand("""
-            select message_id, parked_seq, type, payload, error, failed_at
+            select message_id, parked_seq, type, payload, error, failed_at, kafka_topic, kafka_partition, kafka_offset
             from dead_letters where entity_key = $1 and resolved_at is null
             order by parked_seq
             """);
@@ -30,7 +33,8 @@ public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjecto
         var list = new List<ParkedMessage>();
         while (await r.ReadAsync(ct))
         {
-            list.Add(new ParkedMessage(r.GetGuid(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetFieldValue<DateTimeOffset>(5)));
+            list.Add(new ParkedMessage(r.GetGuid(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetFieldValue<DateTimeOffset>(5),
+                r.IsDBNull(6) ? null : r.GetString(6), r.GetFieldValue<int?>(7), r.GetFieldValue<long?>(8)));
         }
         return list;
     }
@@ -60,7 +64,7 @@ public sealed class DeadLetterReplayer(NpgsqlDataSource db, OrderSummaryProjecto
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 await ExecuteAsync("update dead_letters set error = $2, failed_at = now() where message_id = $1", ct, next.MessageId, $"Replay failed: {ex.Message}");
-                return new ReplayResult(replayed, next.MessageId, ex.Message);
+                return new ReplayResult(replayed, next.MessageId, ex.Message, next.Topic is null ? null : $"{next.Topic}/{next.Partition}/{next.Offset}");
             }
 
             // Not atomic with the projection on purpose: if we crash here, the next replay applies it again, and the

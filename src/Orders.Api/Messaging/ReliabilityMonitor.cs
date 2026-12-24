@@ -12,6 +12,11 @@ public sealed class ReliabilityMonitorOptions
     /// <summary>Older than this: events are not leaving the service. Page someone. Still only Degraded: the API accepts
     /// orders without the broker, and Unhealthy would take every replica out of the load balancer.</summary>
     public TimeSpan OutboxAgeStuck { get; set; } = TimeSpan.FromMinutes(10);
+    /// <summary>Messages wait in a partition and its committed offset has not moved for this long: the consumer is stuck or gone.
+    /// Keep it well above the consumer's session timeout (45 s) plus its commit interval (5 s): after a crash, nothing moves for that long.</summary>
+    public TimeSpan ConsumerStuckAfter { get; set; } = TimeSpan.FromMinutes(5);
+    /// <summary>Numbers older than this say nothing about now: three readings failed.</summary>
+    public TimeSpan StaleAfter => RefreshInterval * 3 + TimeSpan.FromSeconds(5);
 }
 
 /// <summary>
@@ -78,7 +83,7 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
     {
         var s = _snapshot;
-        var stale = _options.RefreshInterval * 3 + TimeSpan.FromSeconds(5);
+        var stale = _options.StaleAfter;
         if (s is null || _time.GetUtcNow() - s.ReadAt > stale)
             return Task.FromResult(HealthCheckResult.Unhealthy($"Database unreadable: no reliability numbers for more than {stale.TotalSeconds:F0} s"));
 
