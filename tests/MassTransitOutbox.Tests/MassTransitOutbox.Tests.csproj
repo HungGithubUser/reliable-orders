@@ -5,12 +5,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <!-- Override to test another version: -p:MassTransitVersion=8.5.12 -->
+    <MassTransitVersion Condition="'$(MassTransitVersion)' == ''">8.5.13</MassTransitVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- MassTransit 8.x is Apache-2.0. -->
-    <PackageReference Include="MassTransit.EntityFrameworkCore" Version="8.5.13" />
-    <PackageReference Include="MassTransit.RabbitMQ" Version="8.5.13" />
+    <PackageReference Include="MassTransit.EntityFrameworkCore" Version="$(MassTransitVersion)" />
+    <PackageReference Include="MassTransit.RabbitMQ" Version="$(MassTransitVersion)" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.4" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.1" />
@@ -22,6 +24,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../RabbitMqConfirms.Tests/ReconnectProxy.cs" Link="ReconnectProxy.cs" />
   </ItemGroup>
 
 </Project>

@@ -234,6 +234,7 @@ Most test projects here back one or more posts that explain the result in plain 
 - [RabbitMQ dead-letter queues in .NET: setup, delayed retries, and why nack with requeue: true loops forever on RabbitMQ 4.3+](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-dead-letter-queue-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [RabbitMQ publisher confirms in .NET: what an unconfirmed publish hides, and what confirms really cost](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-publisher-confirms-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [What a RabbitMQ consumer crash redelivers, and what autoAck loses: tested in .NET](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-prefetch-consumer-crash-redelivery-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- A reconnect that is accepted but never answered: RabbitMQ.Client 7.3.1 recovers, 7.2.2 was still not consuming after 75 seconds ([StuckReconnectTests](tests/RabbitMqConfirms.Tests/StuckReconnectTests.cs), and [with MassTransit](tests/MassTransitOutbox.Tests/StuckReconnectTests.cs) 8.5.12 and 8.5.13): the reconnect part of [RabbitMQ in .NET: messages lost, duplicated or stuck](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-dotnet-reliability-guide.html?utm_source=github&utm_campaign=readme-posts)
 
 ### [RedisStreams.Tests](tests/RedisStreams.Tests)
 
