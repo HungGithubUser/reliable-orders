@@ -1,0 +1,23 @@
+diff --git a/src/Orders.Api/Messaging/OrderEventsConsumer.cs b/src/Orders.Api/Messaging/OrderEventsConsumer.cs
+index 7d22485..67d857b 100644
+--- a/src/Orders.Api/Messaging/OrderEventsConsumer.cs
++++ b/src/Orders.Api/Messaging/OrderEventsConsumer.cs
+@@ -29,7 +29,8 @@ public sealed class OrderEventsConsumer(
+             BootstrapServers = options.BootstrapServers,
+             GroupId = options.ConsumerGroup,
+             AutoOffsetReset = AutoOffsetReset.Earliest,
+-            EnableAutoCommit = false,
++            EnableAutoCommit = true,       // the client commits stored offsets in the background,
++            EnableAutoOffsetStore = false, // and only StoreOffset stores one: after the handler's transaction
+         }).Build();
+ 
+         consumer.Subscribe(options.Topic);
+@@ -39,7 +40,7 @@ public sealed class OrderEventsConsumer(
+             {
+                 var result = consumer.Consume(ct);
+                 await HandleWithRetryAsync(result, ct);
+-                consumer.Commit(result);
++                consumer.StoreOffset(result);
+             }
+         }
+         catch (OperationCanceledException) when (ct.IsCancellationRequested)

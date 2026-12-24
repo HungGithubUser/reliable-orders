@@ -1,63 +1,79 @@
-# reliable-orders
+# The tests behind the sample review
 
-[![CI](https://github.com/HungGithubUser/reliable-orders/actions/workflows/ci.yml/badge.svg)](https://github.com/HungGithubUser/reliable-orders/actions/workflows/ci.yml)
+This branch belongs to the [sample report](https://hunggithubuser.github.io/reliable-backend/sample-review.html) of my message-processing reliability review. The report has seven findings about this small order service (.NET 10, PostgreSQL, Kafka). Here is a test for each one, so you do not have to take my word for it. The report itself was written from reading the code, with one test, for F1. The tests for F2 to F7 came later.
 
-A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no lost messages, no double processing, no silent overwrites. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no framework magic, so every guarantee is visible in under 700 lines of code.
+- `src/` is the service exactly as I reviewed it, at commit [`2e1b411`](https://github.com/HungGithubUser/reliable-orders/tree/2e1b411).
+- [`tests/SampleReview.Tests`](tests/SampleReview.Tests) has one test per finding. Each one **fails** on this code, and the message says what went wrong.
+- [`fixes`](fixes) has a small fix per finding, as a patch. With it, the test **passes**.
 
-## The problems it solves
+The [`main` branch](https://github.com/HungGithubUser/reliable-orders/tree/main) has the current service, which passes all seven tests.
 
-| What goes wrong in many event-driven systems | How this repo prevents it | Where |
-|---|---|---|
-| State is saved but the message is never sent (crash between `SaveChanges` and `Publish`) | **Transactional outbox**: events and outgoing messages are written in one PostgreSQL transaction | [`EventStore.AppendAsync`](src/Orders.Api/Infrastructure/EventStore.cs) |
-| Two requests update the same order at once and one change silently disappears | **Optimistic concurrency** on the event stream (`unique (stream_id, version)`), reload and retry | [`EventStore`](src/Orders.Api/Infrastructure/EventStore.cs), [`OrderCommands`](src/Orders.Api/Application/OrderCommands.cs) |
-| Messages are delivered twice (retries, rebalances, relay restarts) and applied twice | **Idempotent consumer**: the message id is stored in the same transaction as the side effect | [`OrderSummaryProjector`](src/Orders.Api/ReadModel/OrderSummaryProjector.cs) |
-| A client retries a timed-out request and creates a duplicate | **Client-chosen ids + idempotent decisions**: repeating a command that already succeeded is a no-op | [`OrderDecider`](src/Orders.Api/Domain/Order.cs) |
-| Events for one entity arrive out of order | **Kafka key = order id**, idempotent producer, relay stops at the first failure | [`KafkaPublisher`](src/Orders.Api/Messaging/Kafka.cs), [`OutboxRelay`](src/Orders.Api/Messaging/OutboxRelay.cs) |
-| One bad message blocks the whole partition forever | **Retry with backoff, then dead-letter** table | [`OrderEventsConsumer`](src/Orders.Api/Messaging/OrderEventsConsumer.cs) |
-| A consumer crashes after processing but before committing its offset | **Commit the offset only after** the handler's transaction committed; redelivery is safe | [`OrderEventsConsumer`](src/Orders.Api/Messaging/OrderEventsConsumer.cs) |
+## Findings and tests
 
-## How it fits together
-
-```mermaid
-flowchart LR
-    C[Client] -- "PUT /orders/{id}<br/>POST /orders/{id}/payment" --> API[Orders API]
-    API -- "load, decide, append<br/>(expected version)" --> ES[(PostgreSQL<br/>events + outbox<br/>one transaction)]
-    ES -- "FOR UPDATE SKIP LOCKED" --> R[Outbox relay]
-    R -- "key = order id<br/>idempotent producer" --> K[[Kafka topic: orders]]
-    K --> CON[Consumer<br/>commit after handling]
-    CON -- "message id + change<br/>one transaction" --> RM[(PostgreSQL<br/>order_summaries<br/>processed_messages)]
-    C -- "GET /orders/{id}" --> API
-    API -. reads .-> RM
-```
-
-Writes are event-sourced: an order's state is a fold over its events, and decisions are pure functions (`state + command -> events`). Reads come from a projection that Kafka keeps up to date, so the read side is eventually consistent.
+| Finding and severity in the report | What the test does | Failure on the reviewed code | Fix |
+|---|---|---|---|
+| **F1** (High) A 15-second database outage stops the whole service | [Stops PostgreSQL for 15 seconds](tests/SampleReview.Tests/F1_DatabaseOutageTests.cs) while a message arrives | The service stopped | [Keep retrying while the database is away](fixes/F1.patch) |
+| **F2** (High) With two or more replicas, events of one order can be published out of order | [Runs two replicas](tests/SampleReview.Tests/F2_TwoReplicasTests.cs) and holds back `OrderPlaced` in one of them | `OrderPaid` reached Kafka first, and the paid order is shown as "Placed" | [One active relay](fixes/F2.patch) |
+| **F3** (Medium) A Kafka outage keeps a database transaction open for 5 minutes at a time | [Freezes Kafka, then stops it](tests/SampleReview.Tests/F3_BrokerOutageTests.cs), and times the transaction | Open for 300 seconds, both times | [A 30-second message timeout](fixes/F3.patch) |
+| **F4** (Medium) Outages are invisible: no health checks, lag or backlog metrics | [Freezes Kafka](tests/SampleReview.Tests/F4_VisibilityTests.cs) until an order is stuck, then asks for the health status | No health check and no metric about it | [A health check on the oldest waiting order](fixes/F4.patch) |
+| **F5** (Medium) Dead letters cannot be replayed | [Parks an order during a fault](tests/SampleReview.Tests/F5_DeadLetterReplayTests.cs), repairs the fault, lets the customer pay, then replays | The paid order is still missing | [A replay command, and later events of the order wait for it](fixes/F5.patch) |
+| **F6** (Low) Outbox and processed-message tables grow without limit | [Adds rows of 400 days old](tests/SampleReview.Tests/F6_TableGrowthTests.cs) and starts the service | They are still there | [A scheduled cleanup](fixes/F6.patch) |
+| **F7** (Low) Synchronous offset commit per message limits throughput | [Counts the commits](tests/SampleReview.Tests/F7_OffsetCommitTests.cs) for 2,000 messages | 2,000 commits | [Commit in the background](fixes/F7.patch) |
 
 ## Run it
 
-```bash
-docker compose up -d                      # PostgreSQL on 55432, Kafka on 59092
-dotnet run --project src/Orders.Api
-
-curl -X PUT  localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001 -H "Content-Type: application/json" -d '{"customerId":"c-1","amount":49.90}'
-curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment -H "Content-Type: application/json" -d '{"paymentId":"pay-1"}'
-curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
-```
-
-## Tests
+You need the .NET 10 SDK and Docker. The tests start their own PostgreSQL and Kafka.
 
 ```bash
-dotnet test        # starts real PostgreSQL and Kafka with Testcontainers
+git clone -b sample-review https://github.com/HungGithubUser/reliable-orders.git
+cd reliable-orders
+
+dotnet test tests/SampleReview.Tests --filter F5    # fails: "Finding F5: the cause is repaired, but ..."
+git apply fixes/F5.patch
+dotnet test tests/SampleReview.Tests --filter F5    # passes
+git apply -R fixes/F5.patch                         # back to the reviewed code
 ```
 
-The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests` break real infrastructure on purpose: a frozen broker (`PauseAsync`), messages published twice, a payload that cannot be parsed, and a message without headers. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
+Apply one patch at a time: each was made for the reviewed code, and some change the same lines. Most tests take about a minute with the build; the first run also downloads the packages and the Docker images. F3 takes about 11 minutes on the reviewed code, because it waits until each transaction ends.
 
-## Trade-offs worth knowing
+A failure that does not start with "Finding" is a problem with the run, for example Docker that is not running.
 
-- **At-least-once, not exactly-once.** The outbox guarantees a message is sent at least once; idempotent consumers make the duplicates harmless. That is cheaper and more portable than distributed transactions.
-- **Ordering with several relay instances.** `SKIP LOCKED` lets relays share the work, but two relays could publish events of the same order in parallel. Run one relay, or partition the outbox by stream, when strict per-entity order matters.
-- **Outbox cleanup.** Published rows stay for auditing here; in production, delete or archive them on a schedule.
-- **Read-your-writes.** The read model lags slightly behind commands. Clients that need their own write immediately can read the event stream or wait for the projection.
+### The current service
 
-## About
+The same tests pass on the service from `main` (commit `180ba6d`, 25 December 2026):
 
-Built by [Duong Quang Hung](https://hunggithubuser.github.io), a .NET backend engineer who makes event-driven systems reliable. Available part-time for EU teams.
+```bash
+git restore --source=180ba6d --staged --worktree src
+dotnet test tests/SampleReview.Tests                # all pass
+git restore --staged --worktree src                 # back to the reviewed code
+```
+
+## Results
+
+On 25 December 2026, each test ran five times in each situation, every time on a new GitHub machine:
+
+| Finding | Reviewed code | With its fix | `main` |
+|---|---|---|---|
+| F1 | fails 5 of 5 | passes 5 of 5 | passes 5 of 5 |
+| F2 | fails 5 of 5 | passes 5 of 5 | passes 5 of 5 |
+| F3 | fails 5 of 5: open for 300 s | passes 5 of 5: 30 to 31 s | passes 5 of 5: 30 to 31 s |
+| F4 | fails 5 of 5 | passes 5 of 5 | passes 5 of 5 |
+| F5 | fails 5 of 5 | passes 5 of 5 | passes 5 of 5 |
+| F6 | fails 5 of 5 | passes 5 of 5 | passes 5 of 5 |
+| F7 | fails 5 of 5: 2,000 commits | passes 5 of 5: 3 commits | passes 5 of 5: 3 commits |
+
+These runs are not the ones behind the numbers in the report. For F7, the report gives a median of 410 messages per second, and 855 with the fix, on one partition. This test uses three partitions and is faster: in these runs 584 to 900, and 1,042 to 2,075 with the fix.
+
+[GitHub Actions](https://github.com/HungGithubUser/reliable-orders/actions/workflows/sample-review.yml) also runs each test on this branch in all three situations. There, a job for the reviewed code is green when the test **fails** with the message of its finding.
+
+## What the tests do not show
+
+- **How often** F2 happens. The test holds back one message to force it.
+- **Every part of a finding.** F4 only tests a stuck outbox, not consumer lag or dead letters. F6 does not measure what the growth costs, and F3 does not measure the effect on vacuum. Two parts are still open on `main`: it does not measure consumer lag (F4), and a dead letter keeps its key but not its topic, partition and offset (F5). The replay there does not need them.
+- **Production-ready fixes.** The patches are the smallest change that solves the tested problem.
+  - F4: the report also advises checks for PostgreSQL and Kafka, metrics and alerts. The patch has none of those.
+  - F5: the report advises republishing dead letters. The patch, like `main`, applies them directly: while the order waits for its replay, the consumer would park a republished message again. In the patch, a message that arrives just while the last parked one is replayed can stay parked until the next replay, and a message that can never be applied cannot be skipped. `main` handles both.
+
+## What the tests corrected
+
+The later tests confirmed all six problems and changed no severity, but some details in the report were wrong. They were [corrected on 25 December 2026](https://hunggithubuser.github.io/reliable-backend/sample-review.html#corrections). The most important one: the report said that replaying a dead letter is safe, because the consumer skips duplicates. But if `OrderPlaced` is replayed after `OrderPaid` was applied, the order shows "Placed", and replaying `OrderPaid` too does not help: it is skipped as a duplicate. So the order's later events have to wait until the replay.
