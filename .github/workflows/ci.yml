@@ -31,6 +31,7 @@ jobs:
           - KafkaStaticMembership.Tests
           - KafkaConsumerRetry.Tests
           - KafkaConsumerMemory.Tests
+          - KafkaFlowConsumer.Tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4

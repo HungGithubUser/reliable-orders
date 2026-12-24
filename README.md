@@ -136,10 +136,10 @@ Each start brings the schema up to date ([`Schema`](src/Orders.Api/Infrastructur
 
 ```bash
 dotnet test tests/Orders.Tests   # this service: starts PostgreSQL and Kafka with Testcontainers
-dotnet test                      # all 16 test projects: also RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator
+dotnet test                      # all 17 test projects: also RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator
 ```
 
-In CI the 16 projects run as parallel jobs and add up to about 57 minutes.
+In CI the 17 projects run as parallel jobs and add up to about an hour.
 
 The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker and a frozen database (`PauseAsync`), messages published twice, a payload that cannot be parsed, a message without headers, and a message whose statement always times out. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
 
@@ -182,6 +182,10 @@ Most test projects here back one or more posts that explain the result in plain 
 ### [HttpResilience.Tests](tests/HttpResilience.Tests)
 
 - [HttpClient AddStandardResilienceHandler and POST: an order per attempt, and a timeout for orders that were created](https://hunggithubuser.github.io/reliable-backend/blog/httpclient-standard-resilience-handler-post-retry-duplicate-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [KafkaFlowConsumer.Tests](tests/KafkaFlowConsumer.Tests)
+
+- KafkaFlow 4.2.0 when a second consumer joins (cooperative-sticky, slow handlers, full buffers) and when the process is killed, with controls: the KafkaFlow part of [Per-key parallel Kafka consumers in .NET](https://hunggithubuser.github.io/reliable-backend/blog/kafka-parallel-consumer-dotnet.html?utm_source=github&utm_campaign=readme-posts#libraries)
 
 ### [KafkaShutdown.Tests](tests/KafkaShutdown.Tests)
 
