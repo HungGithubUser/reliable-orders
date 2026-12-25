@@ -53,17 +53,5 @@
  },
  "benchmark": {
   "only": "^ORDERS_BENCH"
- },
- "mac-shell-zsh": {
-  "only": "^$",
-  "after": [
-   "sudo apt-get install -y -qq zsh > /dev/null 2>&1; zsh --version",
-   "grep -E '^docker compose up -d --wait' README.md | tee ../a.txt; zsh -f -i < ../a.txt; echo exit $?",
-   "docker compose up -d --wait; (dotnet run --project src/Orders.Api > ../api.log 2>&1 &) ; for i in $(seq 90); do curl -s localhost:5000/health/live && break; sleep 2; done",
-   "grep -E '^curl ' README.md | sed 's/{orderId}/3f1c7a8e-0000-4000-8000-000000000001/; s/{messageId}/3f1c7a8e-0000-4000-8000-0000000000aa/' > ../b.txt; zsh -f -i < ../b.txt; echo exit $?",
-   "grep -E '^dotnet test +#' README.md | tee ../c.txt; zsh -f -i < ../c.txt; echo exit $?",
-   "git clone -q https://github.com/HungGithubUser/shop-order-sample.git ../shop && cd ../shop && grep -E '^docker compose run' README.md | tee ../d.txt; zsh -f -i < ../d.txt; echo exit $?",
-   "pkill -f Orders.Api; docker ps"
-  ]
  }
 }

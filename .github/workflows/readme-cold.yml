@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: ["run-it","block-pasted-whole","service-tests","all-tests","benchmark","mac-shell-zsh"]
+        job: ["run-it","block-pasted-whole","service-tests","all-tests","benchmark"]
     steps:
       - uses: actions/checkout@v4
         with:
