@@ -17,11 +17,11 @@ namespace Shop
 
 public static class Program
 {
-    // v8 <postgres> <rabbitmq> <consume> <sendOutbox> <job>   or   wolverine <postgres> <rabbitmq>
+    // v8 <postgres> <rabbitmq> <consume> <sendOutbox> <job> [shutdown timeout in s]   or   wolverine <postgres> <rabbitmq>
     public static async Task Main(string[] a)
     {
         var host = a[0] == "v8"
-            ? OldService.V8.Build(a[1], a[2], bool.Parse(a[3]), bool.Parse(a[4]), bool.Parse(a[5]))
+            ? OldService.V8.Build(a[1], a[2], bool.Parse(a[3]), bool.Parse(a[4]), bool.Parse(a[5]), a.Length > 6 ? int.Parse(a[6]) : null)
             : NewService.WolverineHost.Build(a[1], a[2]);
         host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStarted.Register(() => Console.WriteLine("READY"));
         await host.RunAsync();
@@ -53,7 +53,8 @@ namespace OldService
         {
             if (context.Message.Kind == "poison") throw new InvalidOperationException("permanent fault");
             if (context.Message.Kind == "temporary" && context.GetRedeliveryCount() == 0) throw new TimeoutException("temporary fault");
-            await Task.Delay(20);
+            var slow = context.Message.Kind.StartsWith("slow:");      // "slow:4500" takes 4500 ms
+            await Task.Delay(slow ? int.Parse(context.Message.Kind[5..]) : 20);
             db.Add(new Handled { OrderId = context.Message.OrderId, Kind = context.Message.Kind, By = "v8" });
             await context.Publish(new OrderConfirmed(context.Message.OrderId));
         }
@@ -80,7 +81,7 @@ namespace OldService
 
     public static class V8
     {
-        public static IHost Build(string pg, string amqp, bool consume, bool sendOutbox, bool job)
+        public static IHost Build(string pg, string amqp, bool consume, bool sendOutbox, bool job, int? shutdownSeconds = null)
         {
             var b = Host.CreateApplicationBuilder();
             b.Logging.SetMinimumLevel(LogLevel.Warning);
@@ -100,6 +101,7 @@ namespace OldService
                     if (!consume) return;
                     cfg.ReceiveEndpoint("orders", e =>
                     {
+                        if (shutdownSeconds is not null) e.PrefetchCount = 60;     // Part 2: many slow handlers at once
                         e.UseDelayedRedelivery(r => { r.Handle<TimeoutException>(); r.Interval(3, TimeSpan.FromSeconds(5)); });
                         e.UseEntityFrameworkOutbox<OrdersDb>(ctx);
                         e.ConfigureConsumer<OrderPlacedV8>(ctx);
@@ -107,6 +109,7 @@ namespace OldService
                 });
             });
             b.Services.AddOptions<MassTransitHostOptions>().Configure(o => o.WaitUntilStarted = true);
+            if (shutdownSeconds is { } s) b.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(s));
             if (job) b.Services.AddHostedService<Job>();      // registered last, so it is stopped first
             return b.Build();
         }

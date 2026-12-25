@@ -14,7 +14,7 @@ using Testcontainers.RabbitMq;
 using Xunit.Abstractions;
 
 /// <summary>v8 and Wolverine as separate processes, stopped with SIGTERM or killed with SIGKILL while there is work.</summary>
-public sealed class RecountTests(ITestOutputHelper output) : IAsyncLifetime
+public sealed partial class RecountTests(ITestOutputHelper output) : IAsyncLifetime
 {
     PostgreSqlContainer _pg = null!;
     RabbitMqContainer _mq = null!;

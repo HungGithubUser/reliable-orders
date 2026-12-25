@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         run: [1,2,3]
-        filter: [""]
+        filter: ["Name~Part2"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
