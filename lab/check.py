@@ -81,3 +81,7 @@ if job == 'comments in zsh':
     t = z.until(lambda t: False, 60, 'zsh to end', eof_ok=True)
     need('\none # two\n' in t, 'zsh gives "# two" to the command')
     need('\nthree\n' not in t, 'zsh does not run the second line as bash does')
+
+if job == 'one project alone':
+    r = results(Shell(root).paste(inline('dotnet test tests/NetworkLatency.Tests', all_tests)))
+    need(r and r[1] == 0 and r[2] > 0, f'total, failed, succeeded, skipped: {r}')

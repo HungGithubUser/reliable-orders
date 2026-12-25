@@ -185,7 +185,7 @@ All 18 test projects, also with RabbitMQ, Redis, PgBouncer, Toxiproxy and the Az
 dotnet test
 ```
 
-In CI the 18 projects run as parallel jobs (`Orders.Tests` as two) and add up to about 70 minutes. On one GitHub machine with 4 processors, plain `dotnet test` took about 30.
+In CI the 18 projects run as parallel jobs (`Orders.Tests` as two) and add up to about 70 minutes. On one GitHub machine with 4 processors, plain `dotnet test` took 30 and 37 minutes. It runs several projects at once, and in one of those two runs a timing test in `NetworkLatency.Tests` failed. Run such a project alone to check it: `dotnet test tests/NetworkLatency.Tests`.
 
 The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker and a frozen database (`PauseAsync`), messages published twice, a payload that cannot be parsed, a message without headers, and a message whose statement always times out. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
 
