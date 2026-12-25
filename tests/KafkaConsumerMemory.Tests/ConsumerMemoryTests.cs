@@ -87,8 +87,17 @@ public sealed class ConsumerMemoryTests(BacklogFixture kafka, ITestOutputHelper 
     public async Task The_limit_is_overshot_by_one_fetch_response_so_larger_fetches_mean_more_memory()
     {
         // 16 MB per partition instead of 1 MB: one response for three partitions can now carry 48 MB.
+        // The broker sends whole batches, so each partition's share of a response has the same size, a little under 16 MB, and the
+        // queue grows in steps of one share. The control reads one partition, one share per response: it stops at the first step
+        // over the limit. With three partitions the last response can carry two shares more. How many it carries differs per run:
+        // the peak was the control's (75.3 MB) or two shares above it (105.4 to 106.0 MB).
+        const double limit = 65_536_000 / Mb, partitionFetch = 16;
+        const double mostWithDefaultFetches = limit + 3 * 1;                            // 1 MB for each of three partitions
+        const double handled = 10 / 0.005 * BacklogFixture.BigBytes / Mb;               // 5 ms each for 10 s: at most 2,000 messages leave the queue
+        var control = await HoldAsync("defaults, max.partition.fetch.bytes=16 MB, 1 partition", Big(0) with { MaxPartitionFetchBytes = 16 << 20 });
         var defaults = await HoldAsync("defaults, max.partition.fetch.bytes=16 MB", Big(0, 1, 2) with { MaxPartitionFetchBytes = 16 << 20 });
-        Assert.InRange(defaults.PeakQueuedMb, 80, 120);
+        Assert.InRange(control.PeakQueuedMb, mostWithDefaultFetches, limit + partitionFetch);
+        Assert.InRange(defaults.PeakQueuedMb, control.PeakQueuedMb - handled, control.PeakQueuedMb + 2 * partitionFetch);
 
         // With queued.max.messages.kbytes=4096 librdkafka lowers fetch.max.bytes to that limit too, unless the application sets it.
         // Three rows to tell the two fetch settings apart: each one alone, then both.
