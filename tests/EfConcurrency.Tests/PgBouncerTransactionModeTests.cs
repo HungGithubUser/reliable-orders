@@ -282,7 +282,7 @@ public sealed class PgBouncerTransactionModeTests(PgBouncerFixture fx, ITestOutp
         }
         catch (Exception e) { result = $"{e.GetType().Name}: {(e as PostgresException)?.SqlState} {e.Message}"; }
         Log($"Options: connection string Options=-c statement_timeout=1234 through PgBouncer: {result}");
-        Assert.False(string.IsNullOrEmpty(result));
+        Assert.Contains("08P01: unsupported startup parameter in options: statement_timeout", result);
     }
 
     // Npgsql's own reset on close (No Reset On Close=false, the default) through PgBouncer.

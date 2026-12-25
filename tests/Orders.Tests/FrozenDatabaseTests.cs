@@ -57,6 +57,7 @@ public sealed class FrozenDatabaseTests(ITestOutputHelper output) : IAsyncLifeti
         output.WriteLine($"Query with {(settings == "" ? "defaults" : settings)}: default CommandTimeout = {defaultTimeout} s; query on a frozen server failed after {seconds:0.0} s with {(e is null ? "no exception" : Describe(e))}; connection state afterwards: {stateAfter}");
         Assert.NotNull(e);
         Assert.Equal(30, defaultTimeout);
+        Assert.InRange(seconds, 58, 70); // Command Timeout + 2 x Timeout = 60 s
     }
 
     [Fact]
@@ -73,12 +74,12 @@ public sealed class FrozenDatabaseTests(ITestOutputHelper output) : IAsyncLifeti
     }
 
     [Theory]
-    [InlineData("Command Timeout=3")]
-    [InlineData("Command Timeout=3;Cancellation Timeout=-1")]
-    [InlineData("Command Timeout=3;Timeout=5")]
-    [InlineData("Command Timeout=3;GSS Encryption Mode=Disable")]
-    [InlineData("Command Timeout=3;SSL Mode=Disable")]
-    public async Task A_commit_that_times_out_can_still_commit(string settings)
+    [InlineData("Command Timeout=3", 33)] // 3 + 2 x 15
+    [InlineData("Command Timeout=3;Cancellation Timeout=-1", 33)]
+    [InlineData("Command Timeout=3;Timeout=5", 13)]
+    [InlineData("Command Timeout=3;GSS Encryption Mode=Disable", 18)] // one attempt less
+    [InlineData("Command Timeout=3;SSL Mode=Disable", 18)]
+    public async Task A_commit_that_times_out_can_still_commit(string settings, int expectedSeconds)
     {
         await using var conn = new NpgsqlConnection(Cs("Pooling=false;" + settings));
         await conn.OpenAsync();
@@ -101,6 +102,7 @@ public sealed class FrozenDatabaseTests(ITestOutputHelper output) : IAsyncLifeti
         }
         output.WriteLine($"COMMIT on a frozen server with {settings}: failed after {seconds:0.0} s with {(e is null ? "no exception" : Describe(e))}; connection state afterwards: {stateAfter}; rows in the table after the server came back: {rows}");
         Assert.NotNull(e);
+        Assert.InRange(seconds, expectedSeconds - 2, expectedSeconds + 10);
         Assert.Equal(1, rows);
     }
 

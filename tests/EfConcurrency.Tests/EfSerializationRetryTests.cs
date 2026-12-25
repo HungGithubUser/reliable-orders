@@ -255,7 +255,8 @@ public sealed class EfSerializationRetryTests(ITestOutputHelper output) : IAsync
         foreach (var g in failures.GroupBy(x => x)) output.WriteLine($"Failed attempt x{g.Count()}: {g.Key}");
         foreach (var g in gaveUp.GroupBy(x => x)) output.WriteLine($"Gave up x{g.Count()}: {g.Key}");
 
-        Assert.True(succeeded >= 1);
+        // Without the retry only one or two handlers succeed. With it they report success, and all but one of their updates are lost.
+        Assert.True(succeeded > Handlers / 2, $"Only {succeeded} of {Handlers} handlers succeeded, so this does not show what the retry loses");
         Assert.Equal(StartQuantity - 1, final);                      // every handler that succeeded wrote 99
         Assert.Equal(succeeded + failures.Count, attempts);          // every attempt either committed or failed
     }

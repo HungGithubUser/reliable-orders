@@ -94,6 +94,7 @@ public class DatabaseOutageTests : IAsyncLifetime
         var id = Guid.NewGuid();
         await ProduceOrderPlacedAsync(id);
         await Task.Delay(TimeSpan.FromSeconds(20)); // the consumer receives the message during the outage
+        Assert.True(_consumerFailures.Count > 0, "The consumer did not try to handle the message during the outage, so this proves nothing");
 
         await _postgres.UnpauseAsync();
 

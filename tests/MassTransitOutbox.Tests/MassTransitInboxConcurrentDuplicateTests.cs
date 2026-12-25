@@ -386,6 +386,10 @@ public sealed class MassTransitInboxConcurrentDuplicateTests(ITestOutputHelper o
         Assert.Equal(copies, _deliveries);
         // Overlap: every copy entered the endpoint before the consumer finished (the consumer waits for all of them).
         Assert.All(attempts.GroupBy(a => a.Copy), g => Assert.True(g.Min(a => a.Entered) < run.End));
-        if (retry) Assert.Equal(0, faulted);           // retry turns the losing copy's error into a skip
+        if (retry)
+        {
+            Assert.Contains(attempts, a => a.Outcome.StartsWith("fault")); // the losing copy did fail first
+            Assert.Equal(0, faulted);                                      // retry turned its error into a skip
+        }
     }
 }
