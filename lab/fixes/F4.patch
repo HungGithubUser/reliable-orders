@@ -1,0 +1,83 @@
+diff --git a/src/main.ts b/src/main.ts
+index 9c6d3a1..cecf375 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -3,6 +3,7 @@ import pg from 'pg';
+ import { buildApp } from './app.ts';
+ import type { Deps } from './deps.ts';
+ import { PlanningClient } from './planningClient.ts';
++import { recover } from './recover.ts';
+ import { savedAnswers } from './savedAnswers.ts';
+ 
+ function setting(name: string): string {
+@@ -22,7 +23,14 @@ await deps.db.query(readFileSync(new URL('../schema.sql', import.meta.url), 'utf
+ const app = buildApp(deps);
+ await app.listen({ host: '0.0.0.0', port: Number(process.env.PORT ?? 3000) });
+ 
++const recoverAfterMs = Number(process.env.RECOVER_AFTER_MS ?? 10 * 60_000);
++const recovery = setInterval(
++  () => recover(deps, recoverAfterMs).catch((error) => app.log.error(error, 'recovery failed, next round will try again')),
++  Math.min(recoverAfterMs, 60_000),
++);
++
+ process.once('SIGTERM', async () => {
++  clearInterval(recovery);
+   await app.close();
+   await deps.db.end();
+ });
+diff --git a/src/planningClient.ts b/src/planningClient.ts
+index 14c84a7..ae8acae 100644
+--- a/src/planningClient.ts
++++ b/src/planningClient.ts
+@@ -29,6 +29,12 @@ export class PlanningClient {
+     return (await response.json()) as PlannedVisit;
+   }
+ 
++  async findVisit(reference: string): Promise<PlannedVisit | null> {
++    const response = await this.#send(`/visits?reference=${encodeURIComponent(reference)}`);
++    const body = (await response.json()) as { visits: PlannedVisit[] };
++    return body.visits[0] ?? null;
++  }
++
+   async #send(path: string, init: RequestInit = {}): Promise<Response> {
+     let response: Response;
+     try {
+diff --git a/src/recover.ts b/src/recover.ts
+new file mode 100644
+index 0000000..9412352
+--- /dev/null
++++ b/src/recover.ts
+@@ -0,0 +1,33 @@
++import type { Deps } from './deps.ts';
++
++type Stuck = { id: string; visit_date: string; time_window: string };
++
++// Finishes what a stopped process left behind. A row counts as left behind after `olderThanMs`,
++// which must be longer than the slowest answer of a living process.
++export async function recover(deps: Deps, olderThanMs: number): Promise<void> {
++  const age = [`${olderThanMs} milliseconds`];
++
++  const { rows: bookings } = await deps.db.query<Stuck>(
++    `select id, visit_date, time_window from bookings where status = 'requested' and created_at < now() - $1::interval`,
++    age,
++  );
++  for (const booking of bookings) {
++    const visit = await deps.planning.findVisit(booking.id); // throws when there is no answer: next round
++    await deps.db.query(`update bookings set status = $2, planning_number = $3 where id = $1 and status = 'requested'`, [
++      booking.id,
++      visit ? 'booked' : 'failed',
++      visit?.visitNumber ?? null,
++    ]);
++  }
++
++  // A message whose visit was booked gets its answer from us; any other one may be sent again.
++  await deps.db.query(
++    `update messages m set reply = 'Your visit is booked: ' || b.visit_date || ', ' || b.time_window || '. Visit number ' || b.planning_number || '.'
++     from bookings b
++     where m.reply is null and m.received_at < now() - $1::interval
++       and b.conversation_id = m.conversation_id and b.customer_id = m.customer_id
++       and b.status = 'booked' and b.created_at >= m.received_at`,
++    age,
++  );
++  await deps.db.query('delete from messages where reply is null and received_at < now() - $1::interval', age);
++}

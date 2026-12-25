@@ -1,0 +1,112 @@
+diff --git a/schema.sql b/schema.sql
+index 2fc4a4a..099c73a 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -21,7 +21,7 @@ create table if not exists bookings (
+   visit_date      text not null,
+   time_window     text not null,
+   note            text not null,
+-  status          text not null, -- requested, booked, failed
++  status          text not null, -- requested, booked, failed, unknown
+   planning_number text,
+   created_at      timestamptz not null default clock_timestamp()
+ );
+diff --git a/src/bookVisit.ts b/src/bookVisit.ts
+index 3155d12..854a5ad 100644
+--- a/src/bookVisit.ts
++++ b/src/bookVisit.ts
+@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
+ import { z } from 'zod';
+ import type { Deps } from './deps.ts';
+ import { today } from './clock.ts';
+-import { PlanningError } from './planningClient.ts';
++import { OutcomeUnknown, PlanningError, type PlannedVisit, type VisitRequest } from './planningClient.ts';
+ 
+ export const bookVisitInput = z.object({
+   applianceId: z.string().min(1),
+@@ -30,6 +30,12 @@ export async function bookVisit(deps: Deps, context: ToolContext, rawInput: unkn
+   ]);
+   if (appliance.rowCount === 0) return failed('This customer has no appliance with that id.');
+ 
++  const open = await deps.db.query(
++    `select 1 from bookings where customer_id = $1 and appliance_id = $2 and status = 'unknown'`,
++    [context.customerId, input.applianceId],
++  );
++  if (open.rowCount) return failed('An earlier booking for this appliance is being checked by a colleague. Do not book again.');
++
+   const id = randomUUID();
+   await deps.db.query(
+     `insert into bookings (id, conversation_id, customer_id, appliance_id, visit_date, time_window, note, status)
+@@ -38,7 +44,7 @@ export async function bookVisit(deps: Deps, context: ToolContext, rawInput: unkn
+   );
+ 
+   try {
+-    const visit = await deps.planning.createVisit({ reference: id, ...input });
++    const visit = await createOrFind(deps, { reference: id, ...input });
+     await deps.db.query(`update bookings set status = 'booked', planning_number = $2 where id = $1`, [
+       id,
+       visit.visitNumber,
+@@ -46,7 +52,26 @@ export async function bookVisit(deps: Deps, context: ToolContext, rawInput: unkn
+     return { content: `Booked: ${input.date}, ${input.window}. Visit number ${visit.visitNumber}.`, isError: false };
+   } catch (error) {
+     if (!(error instanceof PlanningError)) throw error;
++    if (error instanceof OutcomeUnknown) {
++      await deps.db.query(
++        `with b as (update bookings set status = 'unknown' where id = $1 returning conversation_id)
++         insert into handovers (conversation_id, reason) select conversation_id, $2 from b`,
++        [id, `Check in the planning system whether visit ${id} exists`],
++      );
++      return failed('It is not known whether the visit was booked. Do not book again: a colleague checks it and contacts the customer.');
++    }
+     await deps.db.query(`update bookings set status = 'failed' where id = $1`, [id]);
+     return failed(`The visit could not be booked: ${error.message}.`);
+   }
+ }
++
++async function createOrFind(deps: Deps, visit: VisitRequest): Promise<PlannedVisit> {
++  try {
++    return await deps.planning.createVisit(visit);
++  } catch (error) {
++    if (!(error instanceof OutcomeUnknown)) throw error;
++    const found = await deps.planning.findVisit(visit.reference).catch(() => null);
++    if (!found) throw error; // it may still be saved later
++    return found;
++  }
++}
+diff --git a/src/planningClient.ts b/src/planningClient.ts
+index 14c84a7..85aa1df 100644
+--- a/src/planningClient.ts
++++ b/src/planningClient.ts
+@@ -9,6 +9,8 @@ export type VisitRequest = {
+ export type PlannedVisit = { visitNumber: string };
+ 
+ export class PlanningError extends Error {}
++// The request may have been carried out.
++export class OutcomeUnknown extends PlanningError {}
+ 
+ export class PlanningClient {
+   readonly #baseUrl: string;
+@@ -29,13 +31,22 @@ export class PlanningClient {
+     return (await response.json()) as PlannedVisit;
+   }
+ 
++  async findVisit(reference: string): Promise<PlannedVisit | null> {
++    const response = await this.#send(`/visits?reference=${encodeURIComponent(reference)}`);
++    const body = (await response.json()) as { visits: PlannedVisit[] };
++    return body.visits[0] ?? null;
++  }
++
+   async #send(path: string, init: RequestInit = {}): Promise<Response> {
+     let response: Response;
+     try {
+       response = await fetch(this.#baseUrl + path, { ...init, signal: AbortSignal.timeout(this.#timeoutMs) });
+     } catch (error) {
+-      throw new PlanningError('The planning system did not answer', { cause: error });
++      const refused = ((error as Error).cause as { code?: string } | undefined)?.code === 'ECONNREFUSED';
++      const Kind = refused ? PlanningError : OutcomeUnknown;
++      throw new Kind('The planning system did not answer', { cause: error });
+     }
++    if (response.status >= 500) throw new OutcomeUnknown(`The planning system answered ${response.status}`);
+     if (!response.ok) throw new PlanningError(`The planning system answered ${response.status}`);
+     return response;
+   }

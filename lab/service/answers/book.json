@@ -1,0 +1,5 @@
+[
+  [{ "type": "tool_use", "id": "call-1", "name": "book_visit",
+     "input": { "applianceId": "WASH-1", "date": "2099-07-16", "window": "morning", "note": "Does not drain." } }],
+  [{ "type": "text", "text": "Your visit is booked for 16 July, in the morning." }]
+]

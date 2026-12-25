@@ -1,0 +1,45 @@
+diff --git a/schema.sql b/schema.sql
+index 2fc4a4a..867f83a 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -32,3 +32,7 @@ create table if not exists handovers (
+   reason          text not null,
+   created_at      timestamptz not null default clock_timestamp()
+ );
++
++-- One live booking per appliance, day and part of the day.
++create unique index if not exists one_live_booking
++  on bookings (customer_id, appliance_id, visit_date, time_window) where status <> 'failed';
+diff --git a/src/bookVisit.ts b/src/bookVisit.ts
+index 3155d12..0b1b415 100644
+--- a/src/bookVisit.ts
++++ b/src/bookVisit.ts
+@@ -31,11 +31,12 @@ export async function bookVisit(deps: Deps, context: ToolContext, rawInput: unkn
+   if (appliance.rowCount === 0) return failed('This customer has no appliance with that id.');
+ 
+   const id = randomUUID();
+-  await deps.db.query(
++  const inserted = await deps.db.query(
+     `insert into bookings (id, conversation_id, customer_id, appliance_id, visit_date, time_window, note, status)
+-     values ($1, $2, $3, $4, $5, $6, $7, 'requested')`,
++     values ($1, $2, $3, $4, $5, $6, $7, 'requested') on conflict do nothing`,
+     [id, context.conversationId, context.customerId, input.applianceId, input.date, input.window, input.note],
+   );
++  if (inserted.rowCount === 0) return earlierBooking(deps, context, input);
+ 
+   try {
+     const visit = await deps.planning.createVisit({ reference: id, ...input });
+@@ -50,3 +51,13 @@ export async function bookVisit(deps: Deps, context: ToolContext, rawInput: unkn
+     return failed(`The visit could not be booked: ${error.message}.`);
+   }
+ }
++
++async function earlierBooking(deps: Deps, context: ToolContext, input: z.infer<typeof bookVisitInput>): Promise<ToolResult> {
++  const { rows } = await deps.db.query<{ planning_number: string }>(
++    `select planning_number from bookings
++     where customer_id = $1 and appliance_id = $2 and visit_date = $3 and time_window = $4 and status = 'booked'`,
++    [context.customerId, input.applianceId, input.date, input.window],
++  );
++  if (!rows[0]) return failed('This visit is already being booked. Do not book it again.');
++  return { content: `Already booked: ${input.date}, ${input.window}. Visit number ${rows[0].planning_number}.`, isError: false };
++}
