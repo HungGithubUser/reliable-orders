@@ -1,0 +1,13 @@
+{
+  "fixedAtUtc": "2026-12-25T13:39:09Z",
+  "note": "Prompt and rules as they were before the first of the three test runs. They did not change during or after these runs.",
+  "model": "claude-haiku-5-5",
+  "tool": "Claude Code 2.1.358, claude -p, effort low, no tools, own system prompt",
+  "files": {
+    "model/prompt.txt": "25a166bdaaf434752538b6a546b0918bc41628e1d5bfb8cb1da709eb60b589c9",
+    "model/ask-model.sh": "4092b331ab2da4c28795eca0a34d4fa49450e8c859310dcfda09b827dbf16353",
+    "src/Worker/Checks.cs": "884a4bdf73190ff2dff5fe2440e7fc5011de2b526aa41ade2aa4ed93b3f243cf",
+    "src/Worker/Words.cs": "fac2f0963c1945637250c34c0f73d60a317c0dea4ce87529a9b0b3a4e4310e82",
+    "src/Worker/Model.cs": "18f42cde146d07baea5a6f804e41ba0c9f8b284f4ec6cac7565742a460426054"
+  }
+}
