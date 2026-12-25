@@ -1,0 +1,33 @@
+diff --git a/src/lib/order/order.repo.ts b/src/lib/order/order.repo.ts
+index c317df0..2a5a952 100644
+--- a/src/lib/order/order.repo.ts
++++ b/src/lib/order/order.repo.ts
+@@ -291,16 +291,24 @@ export const orderRepo = {
+                     return;
+                 }
+ 
+-                // Idempotency: already canceled/failed => do nothing
+-                if (order.status === OrderStatus.CANCELED && payment.status === PaymentStatus.FAILED) {
++                // Idempotency: already canceled => do nothing. The stock was put back when the order was canceled.
++                if (order.status === OrderStatus.CANCELED) {
+                     logger.debug('Order already failed', { orderId });
+                     return;
+                 }
+ 
+-                await tx.order.update({
+-                    where: { id: orderId },
++                // Cancel only if the order still has the status we just read. When the same "payment failed"
++                // message arrives twice at the same moment (Stripe sends it again after a timeout), both calls
++                // read the order before either has canceled it. The second update waits for the first one to
++                // finish, then finds the status changed and updates nothing, so the stock goes back only once.
++                const canceled = await tx.order.updateMany({
++                    where: { id: orderId, status: order.status },
+                     data: { status: OrderStatus.CANCELED },
+                 });
++                if (canceled.count === 0) {
++                    logger.warn('Order was changed by another request - not failing it again', { orderId });
++                    return;
++                }
+ 
+                 // Create OrderUpdate record for audit trail
+                 await tx.orderUpdate.create({

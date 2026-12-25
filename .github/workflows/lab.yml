@@ -1,0 +1,51 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: shop_test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      DATABASE_URL: postgresql://postgres:test@localhost:5432/shop_test
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Start version, install
+        run: |
+          bash setup/start.sh "$RUNNER_TEMP/in"
+          mkdir "$RUNNER_TEMP/app" && cd "$RUNNER_TEMP/app" && unzip -q ../in/shop-app.zip
+          git init -q && git config user.name x && git config user.email x@example.com && git add -A && git commit -q -m start
+          npm ci && npx prisma generate && npx prisma migrate deploy && git status --short
+      - name: Proof
+        env: { PG: '${{ job.services.postgres.id }}' }
+        run: cd "$RUNNER_TEMP/app" && bash "$GITHUB_WORKSPACE/setup/proof.sh" "$GITHUB_WORKSPACE" "$DATABASE_URL"
+  client:
+    needs: proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Follow HOW-TO.md word for word
+        run: |
+          d="$RUNNER_TEMP/new-folder"; bash setup/start.sh "$d"; cp delivery/* "$d"
+          node setup/follow.js delivery/HOW-TO.md > "$RUNNER_TEMP/steps.sh"
+          cd "$d" && time bash -euxo pipefail "$RUNNER_TEMP/steps.sh"

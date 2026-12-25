@@ -1,0 +1,262 @@
+diff --git a/src/__tests__/order.repo.test.ts b/src/__tests__/order.repo.test.ts
+index 9b4c046..e5b72e1 100644
+--- a/src/__tests__/order.repo.test.ts
++++ b/src/__tests__/order.repo.test.ts
+@@ -235,7 +235,7 @@ describe('orderRepo.failOrder', () => {
+       const txMock = {
+         order: {
+           findUnique: jest.fn().mockResolvedValue(mockOrder),
+-          update: jest.fn().mockResolvedValue({}),
++          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+         },
+         orderUpdate: { create: jest.fn().mockResolvedValue({}) },
+         product: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+@@ -279,7 +279,7 @@ describe('orderRepo.failOrder', () => {
+       const txMock = {
+         order: {
+           findUnique: jest.fn().mockResolvedValue(mockOrder),
+-          update: jest.fn().mockResolvedValue({}),
++          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+         },
+         orderUpdate: { create: jest.fn().mockResolvedValue({}) },
+         product: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) }, // Product not found
+diff --git a/src/__tests__/stripe.webhook.duplicate.test.ts b/src/__tests__/stripe.webhook.duplicate.test.ts
+new file mode 100644
+index 0000000..6b37813
+--- /dev/null
++++ b/src/__tests__/stripe.webhook.duplicate.test.ts
+@@ -0,0 +1,210 @@
++/**
++ * A refused card must put the reserved stock back on the shelf exactly once, also when Stripe
++ * sends its "payment failed" message twice at the same moment.
++ *
++ * This test needs a real PostgreSQL database with the shop's tables (npx prisma migrate deploy).
++ * It is skipped unless TEST_DATABASE_URL is set, so `npm test` still works without a database:
++ *
++ *   TEST_DATABASE_URL=postgresql://user:password@localhost:5432/shop_test npx jest stripe.webhook.duplicate
++ *
++ * It sends the messages to the shop's own /stripe address, signed with the test key from setup.ts.
++ * It never contacts Stripe. It removes its own data afterwards.
++ */
++import { AddressInfo } from 'net';
++import { Server } from 'http';
++
++const databaseUrl = process.env.TEST_DATABASE_URL;
++const describeWithDatabase = databaseUrl ? describe : describe.skip;
++
++describeWithDatabase('Stripe sends "payment failed" twice for one order', () => {
++  const ROUNDS = 20;
++  const tag = `dup-${Date.now()}`;
++
++  let prisma: any;
++  let stripe: any;
++  let secret: string;
++  let server: Server;
++  let url: string;
++  let categoryId: number;
++  let countryId: number;
++  let neighbourhoodId: number;
++  let counter = 0;
++
++  beforeAll(async () => {
++    // setup.ts points DATABASE_URL at a database that does not exist; use the real one for this file.
++    process.env.DATABASE_URL = databaseUrl;
++    prisma = require('@/config/prisma').prisma;
++    const stripeConfig = require('@/config/stripe');
++    stripe = stripeConfig.stripe;
++    secret = stripeConfig.STRIPE_WEBHOOK_SECRET;
++
++    // The same wiring as src/index.ts, without the cron job and the fixed port.
++    const express = require('express');
++    const { stripeRouter } = require('@/lib/stripe');
++    const { customErrorHandler } = require('@/middlewares/error');
++    const app = express();
++    app.use('/stripe', stripeRouter);
++    app.use(customErrorHandler);
++    server = await new Promise<Server>((resolve) => {
++      const s = app.listen(0, () => resolve(s));
++    });
++    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/stripe`;
++
++    const category = await prisma.category.create({ data: { name: `Mugs ${tag}`, slug: `mugs-${tag}` } });
++    categoryId = category.id;
++    const country = await prisma.country.create({ data: { name: `Country ${tag}`, code: tag } });
++    countryId = country.id;
++    const city = await prisma.city.create({ data: { name: 'City', countryId } });
++    const district = await prisma.district.create({ data: { name: 'District', cityId: city.id } });
++    const neighbourhood = await prisma.neighbourhood.create({ data: { name: 'Area', districtId: district.id } });
++    neighbourhoodId = neighbourhood.id;
++  });
++
++  afterAll(async () => {
++    if (!prisma) return;
++    const orders = await prisma.order.findMany({ where: { userId: tag }, select: { id: true, addressId: true } });
++    const orderIds = orders.map((o: any) => o.id);
++    await prisma.payment.deleteMany({ where: { orderId: { in: orderIds } } });
++    await prisma.order.deleteMany({ where: { id: { in: orderIds } } }); // items and history go with it
++    await prisma.orderAddress.deleteMany({ where: { id: { in: orders.map((o: any) => o.addressId) } } });
++    await prisma.product.deleteMany({ where: { categoryId } });
++    await prisma.category.deleteMany({ where: { id: categoryId } });
++    await prisma.country.deleteMany({ where: { id: countryId } }); // city, district and area go with it
++    await new Promise((resolve) => server.close(resolve));
++    await prisma.$disconnect();
++  });
++
++  // A mug with 4 on the shelf and a pending order for 2 of them: the shop shows 2 left.
++  async function mugWithPendingOrder(
++    status: string = 'PENDING',
++    paymentStatus: string = status === 'PROCESSING' ? 'SUCCEEDED' : 'PENDING'
++  ) {
++    counter += 1;
++    const product = await prisma.product.create({
++      data: {
++        name: 'Blue mug', description: 'Test mug', amountCents: 1500, stock: 2,
++        slug: `blue-mug-${tag}-${counter}`, categoryId,
++      },
++    });
++    const address = await prisma.orderAddress.create({
++      data: { name: 'Test buyer', addressLine1: 'Street 1', postalCode: '1000', neighbourhoodId },
++    });
++    const order = await prisma.order.create({ data: { userId: tag, amountCents: 3000, status, addressId: address.id } });
++    await prisma.orderUpdate.create({ data: { orderId: order.id, status } });
++    await prisma.orderItem.create({ data: { orderId: order.id, productId: product.id, quantity: 2, amountCents: 1500 } });
++    const paymentIntentId = `pi_${tag}_${counter}`;
++    await prisma.payment.create({
++      data: {
++        orderId: order.id, amountCents: 3000, currency: 'usd', provider: 'STRIPE',
++        status: paymentStatus, providerPaymentId: paymentIntentId,
++      },
++    });
++    return { productId: product.id, orderId: order.id, paymentIntentId };
++  }
++
++  // One "payment failed" message from Stripe, signed like a real one. Returns the HTTP status.
++  async function sendPaymentFailed(paymentIntentId: string, eventId: string): Promise<number> {
++    const payload = JSON.stringify({
++      id: eventId,
++      object: 'event',
++      type: 'payment_intent.payment_failed',
++      data: {
++        object: {
++          id: paymentIntentId,
++          object: 'payment_intent',
++          last_payment_error: { code: 'card_declined', message: 'Your card was declined.' },
++        },
++      },
++    });
++    const signature = stripe.webhooks.generateTestHeaderString({ payload, secret });
++    const response = await fetch(url, {
++      method: 'POST',
++      headers: { 'content-type': 'application/json', 'stripe-signature': signature },
++      body: payload,
++    });
++    return response.status;
++  }
++
++  async function state(productId: number, orderId: number) {
++    const product = await prisma.product.findUnique({ where: { id: productId }, select: { stock: true } });
++    const order = await prisma.order.findUnique({ where: { id: orderId }, select: { status: true } });
++    const canceledInHistory = await prisma.orderUpdate.count({ where: { orderId, status: 'CANCELED' } });
++    const payment = await prisma.payment.findFirst({ where: { orderId }, select: { status: true } });
++    return { stock: product.stock, order: order.status, canceledInHistory, payment: payment.status };
++  }
++
++  it('puts the mugs back once when both messages arrive at the same moment', async () => {
++    let wrongStock = 0;
++    let canceledTwice = 0;
++    for (let i = 0; i < ROUNDS; i += 1) {
++      const { productId, orderId, paymentIntentId } = await mugWithPendingOrder();
++      const eventId = `evt_${tag}_${i}`;
++      // Stripe repeats the same message (same id) when the first try timed out.
++      const answers = await Promise.all([
++        sendPaymentFailed(paymentIntentId, eventId),
++        sendPaymentFailed(paymentIntentId, eventId),
++      ]);
++      const after = await state(productId, orderId);
++      if (after.stock !== 4) wrongStock += 1;
++      if (after.canceledInHistory !== 1) canceledTwice += 1;
++      expect(answers).toEqual([200, 200]);
++      expect(after.order).toBe('CANCELED');
++      expect(after.payment).toBe('FAILED');
++    }
++    // Count the wrong event itself: 2 on the shelf + 2 given back must be 4, never 6.
++    expect(`${wrongStock} of ${ROUNDS} orders gave the stock back more than once`).toBe(
++      `0 of ${ROUNDS} orders gave the stock back more than once`
++    );
++    expect(`${canceledTwice} of ${ROUNDS} orders show "canceled" more than once`).toBe(
++      `0 of ${ROUNDS} orders show "canceled" more than once`
++    );
++  }, 60000);
++
++  it('puts the mugs back once when the cleanup job cancels the order at the same moment', async () => {
++    const { orderRepo } = require('@/lib/order/order.repo');
++    let wrongStock = 0;
++    for (let i = 0; i < ROUNDS; i += 1) {
++      const { productId, orderId, paymentIntentId } = await mugWithPendingOrder();
++      await Promise.all([
++        sendPaymentFailed(paymentIntentId, `evt_${tag}_job_${i}`),
++        orderRepo.failOrder(orderId, 'Session Timeout'),
++      ]);
++      if ((await state(productId, orderId)).stock !== 4) wrongStock += 1;
++    }
++    expect(`${wrongStock} of ${ROUNDS} orders gave the stock back more than once`).toBe(
++      `0 of ${ROUNDS} orders gave the stock back more than once`
++    );
++  }, 60000);
++
++  // A late "payment failed" for an order that is no longer waiting for payment must not touch the stock.
++  it.each(['CANCELED', 'PROCESSING', 'SHIPPED'])('leaves the stock alone when a refunded order is %s', async (status) => {
++    const { productId, orderId, paymentIntentId } = await mugWithPendingOrder(status, 'REFUNDED');
++    const before = await state(productId, orderId);
++    expect(await sendPaymentFailed(paymentIntentId, `evt_${tag}_refunded_${status}`)).toBe(200);
++    expect(await state(productId, orderId)).toEqual(before);
++  });
++
++  // Behaviour that must stay. These should pass before and after the fix.
++  it('still puts the mugs back once for a single message', async () => {
++    const { productId, orderId, paymentIntentId } = await mugWithPendingOrder();
++    expect(await sendPaymentFailed(paymentIntentId, `evt_${tag}_single`)).toBe(200);
++    expect(await state(productId, orderId)).toEqual({ stock: 4, order: 'CANCELED', canceledInHistory: 1, payment: 'FAILED' });
++  });
++
++  it('still ignores a second message that arrives later', async () => {
++    const { productId, orderId, paymentIntentId } = await mugWithPendingOrder();
++    expect(await sendPaymentFailed(paymentIntentId, `evt_${tag}_later`)).toBe(200);
++    expect(await sendPaymentFailed(paymentIntentId, `evt_${tag}_later`)).toBe(200);
++    expect(await state(productId, orderId)).toEqual({ stock: 4, order: 'CANCELED', canceledInHistory: 1, payment: 'FAILED' });
++  });
++
++  it('still leaves a paid order and its stock alone', async () => {
++    const { productId, orderId, paymentIntentId } = await mugWithPendingOrder('PROCESSING');
++    expect(await sendPaymentFailed(paymentIntentId, `evt_${tag}_paid`)).toBe(200);
++    expect(await state(productId, orderId)).toEqual({ stock: 2, order: 'PROCESSING', canceledInHistory: 0, payment: 'SUCCEEDED' });
++  });
++
++  it('still answers 200 for a payment the shop does not know', async () => {
++    expect(await sendPaymentFailed(`pi_${tag}_unknown`, `evt_${tag}_unknown`)).toBe(200);
++  });
++});
+diff --git a/src/lib/order/order.repo.ts b/src/lib/order/order.repo.ts
+index c317df0..1b77ccb 100644
+--- a/src/lib/order/order.repo.ts
++++ b/src/lib/order/order.repo.ts
+@@ -297,10 +297,17 @@ export const orderRepo = {
+                     return;
+                 }
+ 
+-                await tx.order.update({
+-                    where: { id: orderId },
++                // Only a PENDING order may be canceled here, and only once. When the same "payment failed" message
++                // arrives twice at the same moment, both calls read PENDING above. The database makes the second
++                // update wait for the first; it then matches no row, so the stock goes back only once.
++                const canceled = await tx.order.updateMany({
++                    where: { id: orderId, status: OrderStatus.PENDING },
+                     data: { status: OrderStatus.CANCELED },
+                 });
++                if (canceled.count === 0) {
++                    logger.warn('Order is no longer pending - not failing it', { orderId, statusRead: order.status });
++                    return;
++                }
+ 
+                 // Create OrderUpdate record for audit trail
+                 await tx.orderUpdate.create({

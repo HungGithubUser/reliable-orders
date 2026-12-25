@@ -1,0 +1,49 @@
+diff --git a/src/__tests__/order.repo.test.ts b/src/__tests__/order.repo.test.ts
+index e5b72e1..9b4c046 100644
+--- a/src/__tests__/order.repo.test.ts
++++ b/src/__tests__/order.repo.test.ts
+@@ -235,7 +235,7 @@ describe('orderRepo.failOrder', () => {
+       const txMock = {
+         order: {
+           findUnique: jest.fn().mockResolvedValue(mockOrder),
+-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
++          update: jest.fn().mockResolvedValue({}),
+         },
+         orderUpdate: { create: jest.fn().mockResolvedValue({}) },
+         product: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+@@ -279,7 +279,7 @@ describe('orderRepo.failOrder', () => {
+       const txMock = {
+         order: {
+           findUnique: jest.fn().mockResolvedValue(mockOrder),
+-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
++          update: jest.fn().mockResolvedValue({}),
+         },
+         orderUpdate: { create: jest.fn().mockResolvedValue({}) },
+         product: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) }, // Product not found
+diff --git a/src/lib/order/order.repo.ts b/src/lib/order/order.repo.ts
+index 6ba360d..c317df0 100644
+--- a/src/lib/order/order.repo.ts
++++ b/src/lib/order/order.repo.ts
+@@ -297,20 +297,11 @@ export const orderRepo = {
+                     return;
+                 }
+ 
+-                // Only cancel if still PENDING (reservation exists only for PENDING)
+-                const updated = await tx.order.updateMany({
+-                    where: { id: orderId, status: OrderStatus.PENDING },
++                await tx.order.update({
++                    where: { id: orderId },
+                     data: { status: OrderStatus.CANCELED },
+                 });
+ 
+-                if (updated.count === 0) {
+-                    logger.warn('Order cancellation skipped - not in PENDING status', {
+-                        orderId,
+-                        currentStatus: order.status
+-                    });
+-                    return;
+-                }
+-
+                 // Create OrderUpdate record for audit trail
+                 await tx.orderUpdate.create({
+                     data: {
