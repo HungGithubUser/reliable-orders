@@ -33,7 +33,8 @@ namespace Orders.Api.Messaging;
 /// backlog and handlers that often take longer than pauseAfter, set QueuedMaxMessagesKbytes in the config to a few MB or less.
 ///
 /// Failures: the handler owns retries and dead-lettering. An exception that escapes it stops the consumer; the failed
-/// message stays uncommitted and no later message of that key runs.
+/// message stays uncommitted and no later message of that key runs. To start again, create a new KeyedParallelConsumer: this one
+/// remembers the failure, and RunAsync would throw it again at once.
 /// </summary>
 public sealed class KeyedParallelConsumer(
     ConsumerConfig config,
