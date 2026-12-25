@@ -72,17 +72,25 @@ public static class MessageHeaders
 public sealed class KafkaPublisher : IMessagePublisher, IDisposable
 {
     private readonly KafkaOptions _options;
+    private readonly ILogger<KafkaPublisher>? _log;
     private IProducer<string, string> _producer;
+    private FatalFlag _fatal;
     private bool _topicExists;
 
-    public KafkaPublisher(KafkaOptions options)
+    // One per producer, so a late error of an old producer cannot hide or fake an error of the new one.
+    private sealed class FatalFlag { public volatile bool Raised; }
+
+    public KafkaPublisher(KafkaOptions options, ILogger<KafkaPublisher>? log = null)
     {
         _options = options;
-        _producer = Build(options);
+        _log = log;
+        (_producer, _fatal) = Build(options, log);
     }
 
-    private static IProducer<string, string> Build(KafkaOptions options) =>
-        new ProducerBuilder<string, string>(new ProducerConfig
+    private static (IProducer<string, string>, FatalFlag) Build(KafkaOptions options, ILogger? log)
+    {
+        var fatal = new FatalFlag();
+        var producer = new ProducerBuilder<string, string>(new ProducerConfig
         {
             BootstrapServers = options.BootstrapServers,
             Acks = Acks.All,            // wait for all in-sync replicas
@@ -94,7 +102,17 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
             // it does NOT cover messages that fail on message.timeout.ms; see PublishManyAsync for that window.
             EnableGaplessGuarantee = options.PipelinedPublish ? true : null,
             LingerMs = options.LingerMs ?? (options.PipelinedPublish ? null : 0),
-        }).Build();
+        })
+        // Only here is IsFatal true: the exception from ProduceAsync has the same error code without the flag.
+        // Don't replace the producer in this handler: Dispose waits for the thread that runs it.
+        .SetErrorHandler((_, e) =>
+        {
+            if (e.IsFatal) fatal.Raised = true;
+            log?.Log(e.IsFatal ? LogLevel.Error : LogLevel.Warning, "Kafka producer: {Code}, fatal: {IsFatal}: {Reason}", e.Code, e.IsFatal, e.Reason);
+        })
+        .Build();
+        return (producer, fatal);
+    }
 
     private static Message<string, string> ToKafka(OutboxMessage m) => new()
     {
@@ -179,8 +197,12 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
     }
 
     // After a fatal error (e.g. the gapless guarantee tripped) the producer cannot be used again: build a new one.
+    // The send that meets the error still fails. The relay's next pass comes here again, after its back-off, so a broker that
+    // keeps causing the error costs one new producer per pass. Not for concurrent callers: the relay sends one batch at a time,
+    // and waits for all its messages, so nothing uses the old producer when it is disposed.
     private async Task Guard(Func<Task> produce)
     {
+        if (_fatal.Raised) Rebuild();
         if (!_topicExists) // the service may have started while the broker was down
         {
             await KafkaTopics.EnsureAsync(_options);
@@ -190,7 +212,7 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
         {
             await produce();
         }
-        catch (ProduceException<string, string> ex) when (ex.Error.IsFatal || ex.Error.Code == ErrorCode.Local_GaplessGuarantee) // ProduceAsync reports that one without the fatal flag
+        catch (ProduceException<string, string> ex) when (ex.Error.Code == ErrorCode.Local_GaplessGuarantee) // this code is always fatal: no need to wait for the error handler
         {
             Rebuild();
             throw;
@@ -200,7 +222,7 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
     private void Rebuild()
     {
         var broken = _producer;
-        _producer = Build(_options);
+        (_producer, _fatal) = Build(_options, _log);
         broken.Dispose();
     }
 
