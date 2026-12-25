@@ -115,9 +115,8 @@ public abstract class KafkaConsumerFrozenBrokerTests(ITestOutputHelper output) :
         await Task.WhenAll(members);
         await _unpause;
 
-        using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _kafka.GetBootstrapAddress() }).Build();
-        var committed = (await admin.ListConsumerGroupOffsetsAsync(
-            [new ConsumerGroupTopicPartitions(_group, [new TopicPartition(_topic, 0)])]))[0].Partitions[0].Offset.Value;
+        using var reader = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig { BootstrapServers = _kafka.GetBootstrapAddress(), GroupId = _group }).Build();
+        var committed = reader.Committed([new TopicPartition(_topic, 0)], TimeSpan.FromSeconds(30))[0].Offset.Value;
         var counts = Enumerable.Range(0, MessageCount).Select(o => _processing.Count(p => p.Offset == o)).ToArray();
         var afterUnpause = _processing.Where(p => p.At >= _freezeStart + 1).OrderBy(p => p.At).ToList();
 
