@@ -1,0 +1,375 @@
+diff --git a/schema.sql b/schema.sql
+index 2fc4a4a..605be59 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -5,12 +5,13 @@ create table if not exists appliances (
+ );
+ 
+ create table if not exists messages (
+-  id              text primary key,
++  id              text not null, -- chosen by the chat widget
+   conversation_id text not null,
+   customer_id     text not null,
+   text            text not null,
+   reply           text,
+-  received_at     timestamptz not null default clock_timestamp()
++  received_at     timestamptz not null default clock_timestamp(),
++  primary key (customer_id, conversation_id, id)
+ );
+ 
+ create table if not exists bookings (
+@@ -21,7 +22,7 @@ create table if not exists bookings (
+   visit_date      text not null,
+   time_window     text not null,
+   note            text not null,
+-  status          text not null, -- requested, booked, failed
++  status          text not null, -- requested, booked, failed, unknown
+   planning_number text,
+   created_at      timestamptz not null default clock_timestamp()
+ );
+@@ -32,3 +33,7 @@ create table if not exists handovers (
+   reason          text not null,
+   created_at      timestamptz not null default clock_timestamp()
+ );
++
++-- One live booking per appliance, day and part of the day.
++create unique index if not exists one_live_booking
++  on bookings (customer_id, appliance_id, visit_date, time_window) where status <> 'failed';
+diff --git a/src/assistant.ts b/src/assistant.ts
+index 039320a..275c07e 100644
+--- a/src/assistant.ts
++++ b/src/assistant.ts
+@@ -24,6 +24,10 @@ const tools: ToolDefinition[] = [
+ export type IncomingMessage = ToolContext & { messageId: string; text: string };
+ export type Outcome = { status: 'answered'; reply: string } | { status: 'in_progress' };
+ 
++// The widget chooses the id, so it is unique only inside one conversation of one customer.
++const THIS_MESSAGE = 'id = $1 and conversation_id = $2 and customer_id = $3';
++const key = (message: IncomingMessage) => [message.messageId, message.conversationId, message.customerId];
++
+ export async function handleMessage(deps: Deps, message: IncomingMessage): Promise<Outcome> {
+   // The chat widget sends a message again when it gets no answer. The first one to insert the id does the work.
+   const claimed = await deps.db.query(
+@@ -34,19 +38,19 @@ export async function handleMessage(deps: Deps, message: IncomingMessage): Promi
+ 
+   try {
+     const reply = await converse(deps, message);
+-    await deps.db.query('update messages set reply = $2 where id = $1', [message.messageId, reply]);
++    await deps.db.query(`update messages set reply = $4 where ${THIS_MESSAGE}`, [...key(message), reply]);
+     return { status: 'answered', reply };
+   } catch (error) {
+     // Release the message, so that sending it again works.
+-    await deps.db.query('delete from messages where id = $1', [message.messageId]);
++    await deps.db.query(`delete from messages where ${THIS_MESSAGE}`, key(message));
+     throw error;
+   }
+ }
+ 
+ async function earlierOutcome(deps: Deps, message: IncomingMessage): Promise<Outcome> {
+   const { rows } = await deps.db.query<{ reply: string | null }>(
+-    'select reply from messages where id = $1 and customer_id = $2',
+-    [message.messageId, message.customerId],
++    `select reply from messages where ${THIS_MESSAGE}`,
++    key(message),
+   );
+   const reply = rows[0]?.reply;
+   return reply ? { status: 'answered', reply } : { status: 'in_progress' };
+@@ -57,18 +61,23 @@ async function converse(deps: Deps, message: IncomingMessage): Promise<string> {
+   messages.push({ role: 'user', content: [{ type: 'text', text: message.text }] });
+   const system = await systemPrompt(deps, message.customerId);
+ 
++  const notices = new Map<string, string>(); // one for each appliance; '' when the appliance is not known
+   for (let step = 0; step < MAX_STEPS; step++) {
+     const answer = await deps.model.answer({ system, messages, tools });
+     messages.push({ role: 'assistant', content: answer });
+ 
+     const calls = answer.filter((block) => block.type === 'tool_use');
+     if (calls.length === 0) {
+-      return answer.map((block) => (block.type === 'text' ? block.text : '')).join('\n').trim();
++      const text = answer.map((block) => (block.type === 'text' ? block.text : '')).join('\n').trim();
++      return [text, ...new Set(notices.values())].join('\n\n');
+     }
+ 
+     const results: ChatMessage = { role: 'user', content: [] };
++    if (calls.some((call) => call.name === 'book_visit')) notices.delete(''); // the assistant tries again
+     for (const call of calls) {
+       const result = await runTool(deps, message, call);
++      if (result.notice) notices.set(result.about ?? '', result.notice);
++      else if (result.about) notices.delete(result.about); // booked now: an earlier failure for this appliance is over
+       results.content.push({ type: 'tool_result', tool_use_id: call.id, content: result.content, is_error: result.isError });
+     }
+     messages.push(results);
+diff --git a/src/bookVisit.ts b/src/bookVisit.ts
+index 3155d12..90a0541 100644
+--- a/src/bookVisit.ts
++++ b/src/bookVisit.ts
+@@ -2,51 +2,104 @@ import { randomUUID } from 'node:crypto';
+ import { z } from 'zod';
+ import type { Deps } from './deps.ts';
+ import { today } from './clock.ts';
+-import { PlanningError } from './planningClient.ts';
++import { OutcomeUnknown, PlanningError, type PlannedVisit, type VisitRequest } from './planningClient.ts';
+ 
+ export const bookVisitInput = z.object({
+   applianceId: z.string().min(1),
+   date: z.iso.date().describe('Day of the visit, YYYY-MM-DD'),
+   window: z.enum(['morning', 'afternoon']),
+-  note: z.string().max(500).describe('What the technician must know: the fault, how to get in'),
++  // The planning system keeps 40 characters and drops the rest without an error.
++  note: z.string().max(40).describe('What the technician must know, in 40 characters: how to get in, then the fault'),
+ });
+ 
+ export type ToolContext = { conversationId: string; customerId: string };
+-export type ToolResult = { content: string; isError: boolean };
++// The notice goes to the customer as it is, whatever the model writes.
++// `about` is the appliance of a booking: a later result for the same appliance replaces the notice.
++export type ToolResult = { content: string; isError: boolean; notice?: string; about?: string };
+ 
+-const failed = (content: string): ToolResult => ({ content, isError: true });
++const failed = (content: string, about?: string, when = '', notice?: string): ToolResult => ({
++  content,
++  isError: true,
++  notice: notice ?? `Please note: no visit has been booked for ${about ? about + when : 'this request'}.`,
++  about,
++});
++
++// Also when the rest of the input is wrong, so that the notice can name the appliance.
++function applianceOf(rawInput: unknown): string | undefined {
++  const id = (rawInput as { applianceId?: unknown } | null)?.applianceId;
++  return typeof id === 'string' && /^[\w-]{1,40}$/.test(id) ? id : undefined;
++}
++
++const BEING_CHECKED = 'Please note: a colleague checks whether your visit was booked and contacts you.';
+ 
+ export async function bookVisit(deps: Deps, context: ToolContext, rawInput: unknown): Promise<ToolResult> {
+   const parsed = bookVisitInput.safeParse(rawInput);
+-  if (!parsed.success) return failed(`Invalid input: ${z.prettifyError(parsed.error)}`);
++  if (!parsed.success) return failed(`Invalid input: ${z.prettifyError(parsed.error)}`, applianceOf(rawInput));
+   const input = parsed.data;
++  const when = ` on ${input.date}, ${input.window}`;
+ 
+-  if (input.date < today(deps.now())) return failed('The date is in the past.');
++  if (input.date < today(deps.now())) return failed('The date is in the past.', input.applianceId, when);
+ 
+   // The customer comes from the signed-in session, never from the model.
+   const appliance = await deps.db.query('select 1 from appliances where id = $1 and customer_id = $2', [
+     input.applianceId,
+     context.customerId,
+   ]);
+-  if (appliance.rowCount === 0) return failed('This customer has no appliance with that id.');
++  if (appliance.rowCount === 0) return failed('This customer has no appliance with that id.', input.applianceId, when);
++
++  const open = await deps.db.query(
++    `select 1 from bookings where customer_id = $1 and appliance_id = $2 and status = 'unknown'`,
++    [context.customerId, input.applianceId],
++  );
++  if (open.rowCount) return failed('An earlier booking for this appliance is being checked by a colleague. Do not book again.', input.applianceId, '', BEING_CHECKED);
+ 
+   const id = randomUUID();
+-  await deps.db.query(
++  const inserted = await deps.db.query(
+     `insert into bookings (id, conversation_id, customer_id, appliance_id, visit_date, time_window, note, status)
+-     values ($1, $2, $3, $4, $5, $6, $7, 'requested')`,
++     values ($1, $2, $3, $4, $5, $6, $7, 'requested') on conflict do nothing`,
+     [id, context.conversationId, context.customerId, input.applianceId, input.date, input.window, input.note],
+   );
++  if (inserted.rowCount === 0) return earlierBooking(deps, context, input);
+ 
+   try {
+-    const visit = await deps.planning.createVisit({ reference: id, ...input });
++    const visit = await createOrFind(deps, { reference: id, ...input });
+     await deps.db.query(`update bookings set status = 'booked', planning_number = $2 where id = $1`, [
+       id,
+       visit.visitNumber,
+     ]);
+-    return { content: `Booked: ${input.date}, ${input.window}. Visit number ${visit.visitNumber}.`, isError: false };
++    return { content: `Booked: ${input.date}, ${input.window}. Visit number ${visit.visitNumber}.`, isError: false, about: input.applianceId };
+   } catch (error) {
+     if (!(error instanceof PlanningError)) throw error;
++    if (error instanceof OutcomeUnknown) {
++      await deps.db.query(
++        `with b as (update bookings set status = 'unknown' where id = $1 returning conversation_id)
++         insert into handovers (conversation_id, reason) select conversation_id, $2 from b`,
++        [id, `Check in the planning system whether visit ${id} exists`],
++      );
++      return failed('It is not known whether the visit was booked. Do not book again: a colleague checks it.', input.applianceId, '', BEING_CHECKED);
++    }
+     await deps.db.query(`update bookings set status = 'failed' where id = $1`, [id]);
+-    return failed(`The visit could not be booked: ${error.message}.`);
++    return failed(`The visit could not be booked: ${error.message}.`, input.applianceId, when);
++  }
++}
++
++async function createOrFind(deps: Deps, visit: VisitRequest): Promise<PlannedVisit> {
++  try {
++    return await deps.planning.createVisit(visit);
++  } catch (error) {
++    if (!(error instanceof OutcomeUnknown)) throw error;
++    const found = await deps.planning.findVisit(visit.reference).catch(() => null);
++    if (!found) throw error; // it may still be saved later
++    return found;
+   }
+ }
++
++async function earlierBooking(deps: Deps, context: ToolContext, input: z.infer<typeof bookVisitInput>): Promise<ToolResult> {
++  const { rows } = await deps.db.query<{ planning_number: string }>(
++    `select planning_number from bookings
++     where customer_id = $1 and appliance_id = $2 and visit_date = $3 and time_window = $4 and status = 'booked'`,
++    [context.customerId, input.applianceId, input.date, input.window],
++  );
++  if (!rows[0]) return failed('This visit is already being booked. Do not book it again.', input.applianceId, '', 'Please note: this visit is still being booked.');
++  return { content: `Already booked: ${input.date}, ${input.window}. Visit number ${rows[0].planning_number}.`, isError: false, about: input.applianceId };
++}
+diff --git a/src/clock.ts b/src/clock.ts
+index e6e2819..a5c33ab 100644
+--- a/src/clock.ts
++++ b/src/clock.ts
+@@ -1,3 +1,6 @@
++// The date where the customers live. toISOString() gives the date in UTC.
++const localDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Amsterdam', dateStyle: 'short' });
++
+ export function today(now: Date): string {
+-  return now.toISOString().slice(0, 10);
++  return localDate.format(now);
+ }
+diff --git a/src/main.ts b/src/main.ts
+index 9c6d3a1..cecf375 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -3,6 +3,7 @@ import pg from 'pg';
+ import { buildApp } from './app.ts';
+ import type { Deps } from './deps.ts';
+ import { PlanningClient } from './planningClient.ts';
++import { recover } from './recover.ts';
+ import { savedAnswers } from './savedAnswers.ts';
+ 
+ function setting(name: string): string {
+@@ -22,7 +23,14 @@ await deps.db.query(readFileSync(new URL('../schema.sql', import.meta.url), 'utf
+ const app = buildApp(deps);
+ await app.listen({ host: '0.0.0.0', port: Number(process.env.PORT ?? 3000) });
+ 
++const recoverAfterMs = Number(process.env.RECOVER_AFTER_MS ?? 10 * 60_000);
++const recovery = setInterval(
++  () => recover(deps, recoverAfterMs).catch((error) => app.log.error(error, 'recovery failed, next round will try again')),
++  Math.min(recoverAfterMs, 60_000),
++);
++
+ process.once('SIGTERM', async () => {
++  clearInterval(recovery);
+   await app.close();
+   await deps.db.end();
+ });
+diff --git a/src/planningClient.ts b/src/planningClient.ts
+index 14c84a7..a9586fd 100644
+--- a/src/planningClient.ts
++++ b/src/planningClient.ts
+@@ -1,3 +1,12 @@
++import { z } from 'zod';
++
++const createAnswer = z.discriminatedUnion('status', [
++  z.object({ status: z.literal('OK'), visitNumber: z.string().min(1) }),
++  z.object({ status: z.literal('ERROR'), code: z.string(), message: z.string() }),
++]);
++
++const foundVisits = z.object({ visits: z.array(z.object({ visitNumber: z.string().min(1) })) });
++
+ export type VisitRequest = {
+   reference: string;
+   applianceId: string;
+@@ -9,6 +18,8 @@ export type VisitRequest = {
+ export type PlannedVisit = { visitNumber: string };
+ 
+ export class PlanningError extends Error {}
++// The request may have been carried out.
++export class OutcomeUnknown extends PlanningError {}
+ 
+ export class PlanningClient {
+   readonly #baseUrl: string;
+@@ -26,7 +37,17 @@ export class PlanningClient {
+       headers: { 'content-type': 'application/json' },
+       body: JSON.stringify(visit),
+     });
+-    return (await response.json()) as PlannedVisit;
++    const answer = createAnswer.safeParse(await response.json().catch(() => null));
++    if (!answer.success) throw new OutcomeUnknown('The planning system gave an answer that we do not understand');
++    if (answer.data.status === 'ERROR') throw new PlanningError(`The planning system refused: ${answer.data.message}`);
++    return answer.data;
++  }
++
++  async findVisit(reference: string): Promise<PlannedVisit | null> {
++    const response = await this.#send(`/visits?reference=${encodeURIComponent(reference)}`);
++    const answer = foundVisits.safeParse(await response.json().catch(() => null));
++    if (!answer.success) throw new PlanningError('The planning system gave a look-up answer that we do not understand');
++    return answer.data.visits[0] ?? null;
+   }
+ 
+   async #send(path: string, init: RequestInit = {}): Promise<Response> {
+@@ -34,8 +55,11 @@ export class PlanningClient {
+     try {
+       response = await fetch(this.#baseUrl + path, { ...init, signal: AbortSignal.timeout(this.#timeoutMs) });
+     } catch (error) {
+-      throw new PlanningError('The planning system did not answer', { cause: error });
++      const refused = ((error as Error).cause as { code?: string } | undefined)?.code === 'ECONNREFUSED';
++      const Kind = refused ? PlanningError : OutcomeUnknown;
++      throw new Kind('The planning system did not answer', { cause: error });
+     }
++    if (response.status >= 500) throw new OutcomeUnknown(`The planning system answered ${response.status}`);
+     if (!response.ok) throw new PlanningError(`The planning system answered ${response.status}`);
+     return response;
+   }
+diff --git a/src/recover.ts b/src/recover.ts
+new file mode 100644
+index 0000000..6aaba58
+--- /dev/null
++++ b/src/recover.ts
+@@ -0,0 +1,50 @@
++import type { Deps } from './deps.ts';
++
++type Stuck = { id: string; visit_date: string; time_window: string };
++
++// Finishes what a stopped process left behind. A row counts as left behind after `olderThanMs`,
++// which must be longer than the slowest answer of a living process.
++export async function recover(deps: Deps, olderThanMs: number): Promise<void> {
++  const age = [`${olderThanMs} milliseconds`];
++
++  const { rows: bookings } = await deps.db.query<Stuck>(
++    `select id, visit_date, time_window from bookings where status = 'requested' and created_at < now() - $1::interval`,
++    age,
++  );
++  const notLookedUp: unknown[] = [];
++  for (const booking of bookings) {
++    try {
++      const visit = await deps.planning.findVisit(booking.id);
++      await deps.db.query(`update bookings set status = $2, planning_number = $3 where id = $1 and status = 'requested'`, [
++        booking.id,
++        visit ? 'booked' : 'failed',
++        visit?.visitNumber ?? null,
++      ]);
++    } catch (error) {
++      notLookedUp.push(error); // this booking waits for the next round, the others go on
++    }
++  }
++
++  // A message whose visit was booked gets its answer from us. A message whose booking is still open waits.
++  // Any other one may be sent again.
++  await deps.db.query(
++    `update messages m set reply = 'Your visit is booked: ' || b.visit_date || ', ' || b.time_window || '. Visit number ' || b.planning_number || '.'
++     from bookings b
++     where m.reply is null and m.received_at < now() - $1::interval
++       and b.conversation_id = m.conversation_id and b.customer_id = m.customer_id
++       and b.status = 'booked' and b.created_at >= m.received_at`,
++    age,
++  );
++  await deps.db.query(
++    `delete from messages m
++     where m.reply is null and m.received_at < now() - $1::interval
++       and not exists (select 1 from bookings b
++                       where b.conversation_id = m.conversation_id and b.customer_id = m.customer_id
++                         and b.status = 'requested' and b.created_at >= m.received_at)`,
++    age,
++  );
++
++  if (notLookedUp.length) {
++    throw new AggregateError(notLookedUp, `${notLookedUp.length} of ${bookings.length} open bookings could not be looked up`);
++  }
++}

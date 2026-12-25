@@ -1,0 +1,27 @@
+diff --git a/src/planningClient.ts b/src/planningClient.ts
+index 14c84a7..e590103 100644
+--- a/src/planningClient.ts
++++ b/src/planningClient.ts
+@@ -1,3 +1,10 @@
++import { z } from 'zod';
++
++const createAnswer = z.discriminatedUnion('status', [
++  z.object({ status: z.literal('OK'), visitNumber: z.string().min(1) }),
++  z.object({ status: z.literal('ERROR'), code: z.string(), message: z.string() }),
++]);
++
+ export type VisitRequest = {
+   reference: string;
+   applianceId: string;
+@@ -26,7 +33,10 @@ export class PlanningClient {
+       headers: { 'content-type': 'application/json' },
+       body: JSON.stringify(visit),
+     });
+-    return (await response.json()) as PlannedVisit;
++    const answer = createAnswer.safeParse(await response.json().catch(() => null));
++    if (!answer.success) throw new PlanningError('The planning system gave an answer that we do not understand');
++    if (answer.data.status === 'ERROR') throw new PlanningError(`The planning system refused: ${answer.data.message}`);
++    return answer.data;
+   }
+ 
+   async #send(path: string, init: RequestInit = {}): Promise<Response> {

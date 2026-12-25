@@ -1,0 +1,14 @@
+diff --git a/src/bookVisit.ts b/src/bookVisit.ts
+index 3155d12..1e0d8e9 100644
+--- a/src/bookVisit.ts
++++ b/src/bookVisit.ts
+@@ -8,7 +8,8 @@ export const bookVisitInput = z.object({
+   applianceId: z.string().min(1),
+   date: z.iso.date().describe('Day of the visit, YYYY-MM-DD'),
+   window: z.enum(['morning', 'afternoon']),
+-  note: z.string().max(500).describe('What the technician must know: the fault, how to get in'),
++  // The planning system keeps 40 characters and drops the rest without an error.
++  note: z.string().max(40).describe('What the technician must know, in 40 characters: how to get in, then the fault'),
+ });
+ 
+ export type ToolContext = { conversationId: string; customerId: string };
