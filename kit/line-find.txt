@@ -1,0 +1,1 @@
+find . -name "*.pfx" -o -name "*.p12" -o -name "*.jks" -o -name "*.keystore"
