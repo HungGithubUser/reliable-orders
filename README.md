@@ -42,7 +42,7 @@ Writes are event-sourced: an order's state is a fold over its events, and decisi
 
 ```bash
 docker compose up -d --wait               # PostgreSQL on 55432, Kafka on 59092
-dotnet run --project src/Orders.Api
+dotnet run --project src/Orders.Api       # port 5000 in use (AirPlay on a Mac)? Add -- --urls http://localhost:5080 and use 5080 below
 
 curl -X PUT  localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001 -H "Content-Type: application/json" -d '{"customerId":"c-1","amount":49.90}'
 curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment -H "Content-Type: application/json" -d '{"paymentId":"pay-1"}'
