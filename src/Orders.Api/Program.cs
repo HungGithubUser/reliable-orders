@@ -54,6 +54,7 @@ app.UseExceptionHandler(errors => errors.Run(async context =>
     {
         DomainException e => (StatusCodes.Status409Conflict, e.Message),
         ConcurrencyException => (StatusCodes.Status409Conflict, "The order was changed concurrently, please retry"),
+        BadHttpRequestException e => (e.StatusCode, "The request could not be read"), // ASP.NET Core throws it in Development; elsewhere it answers 400 itself
         _ => (StatusCodes.Status500InternalServerError, "Unexpected error"),
     };
     await Results.Problem(title: title, statusCode: status).ExecuteAsync(context);
