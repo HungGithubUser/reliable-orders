@@ -1,0 +1,38 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1]
+    defaults:
+      run:
+        working-directory: lab
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: npm install --no-audit --no-fund --ignore-scripts && npm ls --all
+      - run: dotnet publish cs-server -c Release -o cs-server/out -v q --nologo && dotnet publish cs-client -c Release -o cs-client/out -v q --nologo
+      - name: Test
+        run: |
+          node server.mjs 5101 > server-ts.txt 2>&1 &
+          dotnet cs-server/out/cs-server.dll > server-cs.txt 2>&1 &
+          for p in 5101 5102; do curl -s --retry 30 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$p/stats?prefix=none"; echo; done
+          node run.mjs
+      - name: Server logs
+        if: always()
+        run: cat server-ts.txt server-cs.txt
