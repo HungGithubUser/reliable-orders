@@ -1,0 +1,22 @@
+name: flaky
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build tests/MassTransitOutbox.Tests -c Release -v q --nologo
+      # the whole class: before it, the same containers and process as in the CI runs that failed
+      - run: dotnet test tests/MassTransitOutbox.Tests --no-build -c Release --filter "FullyQualifiedName~PoisonMessageRetryTests" --logger "console;verbosity=detailed"
