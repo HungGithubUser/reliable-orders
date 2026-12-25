@@ -1,0 +1,52 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: ${{ matrix.t.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        t:
+          - {name: poison-fixed-a, project: MassTransitOutbox.Tests, filter: 'DisplayName~WithoutPlugin', times: 30, burn: 4}
+          - {name: poison-fixed-b, project: MassTransitOutbox.Tests, filter: 'DisplayName~WithoutPlugin', times: 30, burn: 4}
+          - {name: relay-latency, project: Orders.Tests, filter: 'FullyQualifiedName~cut_silently', times: 30, burn: 0}
+          - {name: false poison-plugin, project: MassTransitOutbox.Tests, filter: 'DisplayName~WithoutPlugin', times: 3, burn: 0, mutant: poison-plugin}
+          - {name: false poison-noredelivery, project: MassTransitOutbox.Tests, filter: 'DisplayName~WithoutPlugin', times: 3, burn: 0, mutant: poison-noredelivery}
+          - {name: false fatal, project: Orders.Tests, filter: 'DisplayName~loses_nothing_and_keeps_the_order', times: 3, burn: 0, mutant: fatal}
+          - {name: false memory, project: KafkaConsumerMemory.Tests, filter: 'FullyQualifiedName~limit_is_overshot', times: 3, burn: 0, mutant: memory}
+          - {name: false sigkill, project: KafkaShutdown.Tests, filter: 'FullyQualifiedName~Sigkill', times: 3, burn: 0, mutant: sigkill}
+          - {name: false sigterm, project: KafkaShutdown.Tests, filter: 'FullyQualifiedName~Sigterm', times: 3, burn: 0, mutant: sigterm}
+          - {name: false restart, project: EfConcurrency.Tests, filter: 'DisplayName~Requests_during_the_restart', times: 3, burn: 0, mutant: restart}
+          - {name: false outage, project: Orders.Tests, filter: 'FullyQualifiedName~always_times_out', times: 3, burn: 0, mutant: outage}
+          - {name: false relay, project: Orders.Tests, filter: 'FullyQualifiedName~cut_silently', times: 3, burn: 0, mutant: relay}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - if: matrix.t.mutant
+        run: node .github/mutate.js ${{ matrix.t.mutant }}
+      - run: dotnet build tests/${{ matrix.t.project }}/${{ matrix.t.project }}.csproj -c Release -v q --nologo
+      - env:
+          P: ${{ matrix.t.project }}
+          FILTER: ${{ matrix.t.filter }}
+          TIMES: ${{ matrix.t.times }}
+          BURN: ${{ matrix.t.burn }}
+        run: |
+          for i in $(seq 1 "$BURN"); do (while :; do :; done) & done
+          red=0
+          for i in $(seq 1 "$TIMES"); do
+            echo "=== repeat $i"
+            dotnet test tests/$P/$P.csproj --no-build -c Release --filter "$FILTER" --logger "console;verbosity=detailed" | grep -v '^\[testcontainers' || true
+            [ "${PIPESTATUS[0]}" = 0 ] || red=$((red+1))
+          done
+          echo "=== red $red of $TIMES"
+          kill $(jobs -p) 2>/dev/null || true
+          [ $red = 0 ]
