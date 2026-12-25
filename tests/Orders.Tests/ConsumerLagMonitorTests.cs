@@ -26,6 +26,7 @@ public sealed class ConsumerLagMonitorTests : IDisposable
     private readonly ManualTime _clock = new();
     private readonly IMeterFactory _meters = new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>();
     private readonly IAdminClient _admin;
+    private readonly IConsumer<Ignore, Ignore> _reader;
     private readonly IProducer<string, string> _producer;
     private readonly IConsumer<string, string> _group;
     private readonly ConsumerLagMonitor _monitor;
@@ -35,6 +36,7 @@ public sealed class ConsumerLagMonitorTests : IDisposable
         _infra = infra;
         _options = infra.NewKafkaOptions();
         _admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _options.BootstrapServers }).Build();
+        _reader = ConsumerLagMonitor.GroupReader(_options);
         _producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = _options.BootstrapServers }).Build();
         _group = new ConsumerBuilder<string, string>(new ConsumerConfig { BootstrapServers = _options.BootstrapServers, GroupId = _options.ConsumerGroup }).Build();
         _monitor = new ConsumerLagMonitor(_options, _clock, NullLogger<ConsumerLagMonitor>.Instance, _meters);
@@ -150,7 +152,7 @@ public sealed class ConsumerLagMonitorTests : IDisposable
         Assert.Equal(1, Lag()[1]);
 
         using var unreachable = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = "127.0.0.1:1" }).Build();
-        await Assert.ThrowsAnyAsync<KafkaException>(() => _monitor.RefreshAsync(unreachable).WaitAsync(TimeSpan.FromSeconds(60)));
+        await Assert.ThrowsAnyAsync<KafkaException>(() => _monitor.RefreshAsync(unreachable, _reader).WaitAsync(TimeSpan.FromSeconds(60)));
         _clock.Now += TimeSpan.FromMinutes(10);
         var health = await HealthAsync();
         Assert.Equal(HealthStatus.Degraded, health.Status);
@@ -197,7 +199,7 @@ public sealed class ConsumerLagMonitorTests : IDisposable
     /// <summary>One reading. Tried again if Kafka is slow to answer, for example because the topic is brand new; the clock stands still meanwhile.</summary>
     private Task ReadAsync() => EventuallyAsync(async () =>
     {
-        try { await _monitor.RefreshAsync(_admin); return true; }
+        try { await _monitor.RefreshAsync(_admin, _reader); return true; }
         catch (KafkaException) { return false; }
     });
 
@@ -250,6 +252,7 @@ public sealed class ConsumerLagMonitorTests : IDisposable
     {
         _group.Dispose();
         _producer.Dispose();
+        _reader.Dispose();
         _admin.Dispose();
     }
 
