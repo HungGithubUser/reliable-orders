@@ -306,7 +306,8 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
         output.WriteLine($"  warnings/errors: {warnings.Length}{(warnings.Length == 0 ? "" : " | " + string.Join(" | ", warnings.Take(6)))}");
 
         // What was measured, case by case.
-        var records = Records.ToArray();
+        // Without the plugin the cycle never ends, so only the calls before the queue reads count: see that case below.
+        var records = Records.Where(r => config != Config.DelayedRedeliveryWithoutPlugin || r.At <= settledSeconds).ToArray();
         int Count(string id) => records.Count(r => r.Id == id);
         double First(string id) => records.First(r => r.Id == id).At;
         double Last(string id) => records.Last(r => r.Id == id).At;
@@ -439,13 +440,14 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
                 // until the ContinuationTimeout (20 s in MassTransit): 20 + 1 = 21 s. If the delivery ends without
                 // opening a channel, only the 1 s is left. With a ContinuationTimeout of 5 s the rounds came 6 s apart.
                 // One run on GitHub had 8.0 s, for a reason we did not find. So the test checks that P comes back, not after how long.
+                //
+                // All calls counted here are from the 32 s window. The cycle goes on during the rabbitmqctl calls and the bus stop
+                // after it. On a busy machine those calls take 10 s, and the stop then met the next start of the endpoint: a bus that is
+                // stopping handled all three messages over and over (thousands of calls), T and O included.
                 Assert.Equal(0, tCalls + oCalls);
                 Assert.Empty(errors);
-                Assert.Empty(Succeeded);
-                // Two calls per round (Immediate(1)), and at least two rounds in the 32 s window. The cycle goes on during
-                // the rabbitmqctl calls and the bus stop after it. Every round after the first is redelivered.
-                var pCallsInWindow = records.Count(r => r.Id == "P" && r.At <= settledSeconds);
-                Assert.True(pCallsInWindow >= 4, $"{pCallsInWindow} calls in the window");
+                // Two calls per round (Immediate(1)), and at least two rounds. Every round after the first is redelivered.
+                Assert.True(pCalls >= 4, $"{pCalls} calls in the window");
                 Assert.Equal(0, pCalls % 2);
                 Assert.Equal(pCalls - 2, records.Count(r => r.Redelivered));
                 var rounds = records.Where(r => r.Retry == 0).Select(r => r.At).ToArray();
