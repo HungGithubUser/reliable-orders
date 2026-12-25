@@ -10,11 +10,11 @@ ROLLBACK;
 BEGIN READ ONLY; SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '2s';
 SELECT w.pid AS waiting_pid,
        date_trunc('second', now() - w.query_start) AS waiting_for,
-       left(regexp_replace(regexp_replace(substring(w.query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d+', '?', 'g'), '\s+', ' ', 'g'), 60) AS waiting_query,
+       left(regexp_replace(regexp_replace(substring(w.query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d\w*', '?', 'g'), '\s+', ' ', 'g'), 60) AS waiting_query,
        b.pid AS blocked_by,
        b.state AS blocker_state,
        date_trunc('second', now() - b.xact_start) AS blocker_open_for,
-       left(regexp_replace(regexp_replace(substring(b.query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d+', '?', 'g'), '\s+', ' ', 'g'), 60) AS blocker_last_query
+       left(regexp_replace(regexp_replace(substring(b.query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d\w*', '?', 'g'), '\s+', ' ', 'g'), 60) AS blocker_last_query
 FROM pg_stat_activity w
 CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS x(pid)
 LEFT JOIN pg_stat_activity b ON b.pid = x.pid
@@ -52,7 +52,7 @@ SELECT round(total_exec_time) AS total_ms,
        round(mean_exec_time::numeric, 2) AS mean_ms,
        rows / nullif(calls, 0) AS rows_per_call,
        shared_blks_hit + shared_blks_read AS pages,
-       left(regexp_replace(regexp_replace(substring(query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d+', '?', 'g'), '\s+', ' ', 'g'), 1000) AS query
+       left(regexp_replace(regexp_replace(substring(query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d\w*', '?', 'g'), '\s+', ' ', 'g'), 1000) AS query
 FROM pg_stat_statements
 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
   AND coalesce(query, '') !~* '^\s*(explain|(create|alter)\s+(role|user)\y)'  -- leaves out texts that can hold values or passwords
@@ -65,7 +65,7 @@ BEGIN READ ONLY; SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '
 SELECT calls,
        round(mean_exec_time::numeric, 2) AS mean_ms,
        rows / nullif(calls, 0) AS rows_per_call,
-       left(regexp_replace(regexp_replace(substring(query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d+', '?', 'g'), '\s+', ' ', 'g'), 1000) AS query
+       left(regexp_replace(regexp_replace(substring(query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d\w*', '?', 'g'), '\s+', ' ', 'g'), 1000) AS query
 FROM pg_stat_statements
 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
   AND coalesce(query, '') !~* '^\s*(explain|(create|alter)\s+(role|user)\y)'  -- leaves out texts that can hold values or passwords
@@ -78,7 +78,7 @@ BEGIN READ ONLY; SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '
 SELECT pid, application_name, state,
        date_trunc('second', now() - xact_start) AS open_for,
        date_trunc('second', now() - state_change) AS in_this_state_for,
-       left(regexp_replace(regexp_replace(substring(query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d+', '?', 'g'), '\s+', ' ', 'g'), 100) AS last_query
+       left(regexp_replace(regexp_replace(substring(query from '^(?:[^''$]|\$\d)*'), '(?<![\w$])\d\w*', '?', 'g'), '\s+', ' ', 'g'), 100) AS last_query
 FROM pg_stat_activity
 WHERE xact_start IS NOT NULL AND pid <> pg_backend_pid()
 ORDER BY xact_start

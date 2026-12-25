@@ -52,7 +52,14 @@ out "points-crash-before-commit", mid == 0 && points.() == 10, { afterCrash: mid
 # baskets A,B and B,A
 baskets = lambda do |n, m|
   sql "UPDATE products SET stock=1000 WHERE id IN (10,11)"; err = nil
-  d = together(n) { |i| Twice.send(m, i.even? ? [10, 11] : [11, 10]); 0 rescue ($!.is_a?(ActiveRecord::Deadlocked) ? (err = $!.message.lines.first.strip; 1) : raise) }.sum(&:value)
+  t = together(n) do |i|
+    Twice.send(m, i.even? ? [10, 11] : [11, 10])
+    0
+  rescue ActiveRecord::Deadlocked => x
+    err = "#{x.class} > #{x.message.lines.first.strip}"
+    1
+  end
+  d = t.sum(&:value)
   { baskets: n, deadlocks: d, sold: 2000 - one("SELECT sum(stock) FROM products WHERE id IN (10,11)").to_i, error: err }
 end
 [2, 20].each do |n|

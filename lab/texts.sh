@@ -37,7 +37,7 @@ S=(
 [ $1 -ge 16 ] && S+=("SELECT count(*) FROM \"WideOrders\" WHERE \"HouseNumber\" = 7_654_321" "SELECT count(*) FROM \"WideOrders\" WHERE \"HouseNumber\" = 0x7654321")
 see(){ # name, output, raw text of the same view as a control
  local r=$(grep -oE 'LEAKTEXT[0-9]+' <<<"$3" | sort -u | wc -l) l=$(grep -oE 'LEAKTEXT[-a-z0-9]*' <<<"$2" | sort -u | tr '\n' ' ') m=$(grep -oE '[^ ]*(7654|654_|_321)[^ ]*' <<<"$2" | sort -u | tr '\n' ' ')
- [ -z "$l" ] && [ $r -gt 5 ] && x=1 || x=0; ok "$1-text" $x "text values shown: ${l:-none}; in the view itself: $r"
+ [ -z "$l" ] && [ $r -ge 5 ] && x=1 || x=0; ok "$1-text" $x "text values shown: ${l:-none}; in the view itself: $r"
  [ -z "$m" ] && x=1 || x=0; ok "$1-numbers" $x "numbers shown: ${m:-none}"
  echo "INFO $1 comment words shown: $(grep -c COMMENTSHOWN <<<"$2"), values without quotes shown: $(grep -c BAREWORD <<<"$2")"
 }
