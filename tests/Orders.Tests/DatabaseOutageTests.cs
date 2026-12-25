@@ -39,6 +39,11 @@ public class DatabaseOutageTests : IAsyncLifetime
             Topic = $"orders-{Guid.NewGuid():N}",
             ConsumerGroup = $"order-summaries-{Guid.NewGuid():N}",
         };
+        // The first connection to a new PostgreSQL also loads its type catalogue, from a cold cache. On a busy machine that took
+        // longer than the 2 s below, and the start failed before the test began. So it happens here, with Npgsql's normal timeouts.
+        await using (var db = Npgsql.NpgsqlDataSource.Create(_postgres.GetConnectionString()))
+            await new Schema(db).EnsureAsync();
+
         // Short timeouts: with Npgsql's defaults (15 s to connect, 30 s per command) a query sent to a frozen database
         // hangs through a 20 s outage and then succeeds, and the consumer never sees a failure.
         _app = StartApp(timeouts: ";Timeout=2;Command Timeout=2");
