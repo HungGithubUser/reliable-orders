@@ -41,23 +41,36 @@ public sealed class ConsumerLagMonitor : BackgroundService, IHealthCheck
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _kafka.BootstrapServers }).Build();
+        using var group = GroupReader(_kafka);
         using var timer = new PeriodicTimer(_options.RefreshInterval, _time);
         do
         {
             // Not cut short by a shutdown: disposing the client while a request is under way can crash the process. Without Kafka
             // that costs the shutdown up to 5 s.
-            try { await RefreshAsync(admin); }
+            try { await RefreshAsync(admin, group); }
             catch (Exception ex) { _log.LogWarning(ex, "Could not read the consumer lag"); }
         } while (await timer.WaitForNextTickAsync(ct));
     }
 
-    public async Task RefreshAsync(IAdminClient admin)
+    /// <summary>
+    /// Reads the committed offsets with the group's id, but never subscribes: so it is no member of the group, takes no partitions and
+    /// causes no rebalance. IAdminClient.ListConsumerGroupOffsetsAsync looks like the obvious call, but in Confluent.Kafka 2.16.0 it
+    /// crashed this process (exit code 139) at every start against a new Kafka.
+    /// </summary>
+    public static IConsumer<Ignore, Ignore> GroupReader(KafkaOptions kafka) => new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig
+    {
+        BootstrapServers = kafka.BootstrapServers,
+        GroupId = kafka.ConsumerGroup,
+        EnableAutoCommit = false,
+    }).Build();
+
+    public async Task RefreshAsync(IAdminClient admin, IConsumer<Ignore, Ignore> group)
     {
         var topic = await admin.DescribeTopicsAsync(TopicCollection.OfTopicNames([_kafka.Topic]), new DescribeTopicsOptions { RequestTimeout = RequestTimeout });
         var partitions = topic.TopicDescriptions.Single().Partitions.Select(p => new TopicPartition(_kafka.Topic, p.Partition)).ToList();
-        var group = await admin.ListConsumerGroupOffsetsAsync([new ConsumerGroupTopicPartitions(_kafka.ConsumerGroup, partitions)],
-            new ListConsumerGroupOffsetsOptions { RequestTimeout = RequestTimeout });
-        var committed = group.Single().Partitions.ToDictionary(p => p.Partition.Value, p => p.Offset.Value);
+        // Committed blocks its thread, and throws if one partition has an error.
+        var offsets = await Task.Run(() => group.Committed(partitions, RequestTimeout));
+        var committed = offsets.ToDictionary(p => p.Partition.Value, p => p.Offset.Value);
         var first = await OffsetsAsync(admin, partitions, OffsetSpec.Earliest());
         var end = await OffsetsAsync(admin, partitions, OffsetSpec.Latest());
 
