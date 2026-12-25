@@ -78,7 +78,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         var killed = !await a.WaitForExitAsync(40);
         if (killed) a.Signal("KILL");
         await a.WaitForExitAsync(10);
-        var committed = await CommittedAsync(topic, group);
+        var committed = Committed(topic, group);
 
         using var r = Child.Start(this, label + " restart", Args(topic, group, mode, close: true));
         var restartStart = await r.WaitForAsync(l => l.StartsWith("start "), 90);
@@ -115,7 +115,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         var exitedBeforeKill = await a.WaitForExitAsync(5);
         var kill = a.Signal("KILL");
         await a.WaitForExitAsync(10);
-        var committed = await CommittedAsync(topic, group);
+        var committed = Committed(topic, group);
 
         using var r = Child.Start(this, label + " restart", Args(topic, group, mode, close: true));
         var assigned = await r.WaitForAsync(l => l == "assigned [0]", 120);
@@ -175,7 +175,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         if (killed) a.Signal("KILL");
         await a.WaitForExitAsync(10);
         var exit = a.ExitedAt;
-        var committed = await CommittedAsync(topic, group);
+        var committed = Committed(topic, group);
         await WaitUntilAsync(() => b.First is not null, 90);
         stop.Cancel();
         await standby;
@@ -244,11 +244,10 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
             await producer.ProduceAsync(topic, new Message<string, string> { Key = $"order-{i}", Value = "v" });
     }
 
-    async Task<long> CommittedAsync(string topic, string group)
+    long Committed(string topic, string group)
     {
-        using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = Bootstrap }).Build();
-        var result = await admin.ListConsumerGroupOffsetsAsync([new ConsumerGroupTopicPartitions(group, [new TopicPartition(topic, 0)])]);
-        return result[0].Partitions[0].Offset.Value;
+        using var reader = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig { BootstrapServers = Bootstrap, GroupId = group }).Build();
+        return reader.Committed([new TopicPartition(topic, 0)], TimeSpan.FromSeconds(30))[0].Offset.Value;
     }
 
     static string Show(long offset) => offset == Offset.Unset.Value ? "none" : offset.ToString();

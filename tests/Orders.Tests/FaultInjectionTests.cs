@@ -244,19 +244,18 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
     /// </summary>
     private async Task WaitForConsumerToCatchUpAsync()
     {
-        using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _options.BootstrapServers }).Build();
+        // Only asks questions: it never subscribes, so it does not join the group.
         using var probe = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig
         {
             BootstrapServers = _options.BootstrapServers,
-            GroupId = $"probe-{Guid.NewGuid():N}",
+            GroupId = _options.ConsumerGroup,
         }).Build();
         var partitions = Enumerable.Range(0, _options.Partitions).Select(p => new TopicPartition(_options.Topic, p)).ToList();
 
         var deadline = DateTime.UtcNow.AddSeconds(30);
         while (DateTime.UtcNow < deadline)
         {
-            var committed = (await admin.ListConsumerGroupOffsetsAsync(
-                [new ConsumerGroupTopicPartitions(_options.ConsumerGroup, partitions)]))[0].Partitions;
+            var committed = probe.Committed(partitions, TimeSpan.FromSeconds(5));
             var caughtUp = committed.All(c =>
             {
                 var end = probe.QueryWatermarkOffsets(c.TopicPartition, TimeSpan.FromSeconds(5)).High.Value;

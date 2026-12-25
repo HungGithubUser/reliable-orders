@@ -81,14 +81,13 @@ public abstract class KafkaTestBase(int partitions) : IAsyncLifetime
     /// <summary>The group's committed offset per partition; 0 where nothing is committed yet.</summary>
     protected async Task<long[]> CommittedAsync()
     {
-        using var admin = Admin();
+        using var reader = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig { BootstrapServers = _kafka.GetBootstrapAddress(), GroupId = Group }).Build();
         var all = Enumerable.Range(0, partitions).Select(p => new TopicPartition(Topic, p)).ToList();
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                var result = await admin.ListConsumerGroupOffsetsAsync([new ConsumerGroupTopicPartitions(Group, all)]);
-                return [.. result[0].Partitions.OrderBy(p => p.Partition.Value).Select(p => Math.Max(0, p.Offset.Value))];
+                return [.. reader.Committed(all, TimeSpan.FromSeconds(10)).OrderBy(p => p.Partition.Value).Select(p => Math.Max(0, p.Offset.Value))];
             }
             catch (KafkaException) when (attempt < 10) { await Task.Delay(1000); }
         }
