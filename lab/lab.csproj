@@ -1,0 +1,6 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup><Tests>tests/Tests.csproj</Tests></PropertyGroup>
+  <Target Name="Restore"><Exec Command="bash restore-texts.sh" /><MSBuild Projects="$(Tests)" Targets="Restore" /></Target>
+  <Target Name="Build"><MSBuild Projects="$(Tests)" Targets="Build" /></Target>
+  <Target Name="VSTest"><MSBuild Projects="$(Tests)" Targets="VSTest" /></Target>
+</Project>
