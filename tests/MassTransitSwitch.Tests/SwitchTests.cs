@@ -138,6 +138,26 @@ public sealed class SwitchTests(ITestOutputHelper output) : SwitchTestBase(outpu
         Assert.Equal((3, 0, 5, 1), await LeftAsync());
     }
 
+    [Theory]
+    [InlineData(Setup.Interop, 1, 0)]                             // kept in Wolverine's table
+    [InlineData(Setup.WithoutStorage, 0, 1)]                      // kept in the dead-letter queue
+    [InlineData(Setup.WithoutStorageAndDeadLetterQueue, 0, 0)]    // DisableDeadLetterQueueing() without storage: lost
+    public async Task Where_a_message_that_fails_in_Wolverine_ends(Setup setup, int inTable, int inQueue)
+    {
+        using var wolverine = NewService(setup);
+        await wolverine.StartAsync();
+        await PublishFromV8Async(bus => bus.Publish(new OrderPlaced(Guid.NewGuid(), "poison")));
+        await UntilAsync("the message was given up", () => Task.FromResult(Logs.Lines.Any(line => line.Contains("was moved to the error queue"))));
+        await UntilAsync("queue and delayed handled", async () => await TimesHandledAsync([.. Queued, Delayed]) == 4);
+        await SettleAsync();
+        await wolverine.StopAsync();       // a message that Wolverine still held would go back to the queue here
+
+        var table = await PsqlAsync("select to_regclass('wolverine.wolverine_dead_letters') is not null;") == "t"
+            ? int.Parse(await PsqlAsync("select count(*) from wolverine.wolverine_dead_letters;")) : 0;
+        Assert.Equal((inTable, inQueue), (table, await QueueAsync(WolverineHost.DeadLetters)));
+        Assert.Equal((3, 0, 0, 1), await LeftAsync());     // the 1 in _error is the message that v8 left there
+    }
+
     [Fact]
     public async Task Safe_order_empty_four_places_first_and_every_message_is_handled_once()
     {

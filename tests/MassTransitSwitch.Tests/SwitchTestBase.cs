@@ -28,7 +28,7 @@ public abstract class SwitchTestBase(ITestOutputHelper output) : IAsyncLifetime
 {
     const string DelayedExchangePlugin = "rabbitmq_delayed_message_exchange-4.1.0.ez";
     const string DelayedExchangePluginSha256 = "567f876378e70af9d949de4066bbb2fc30162b46bcbc9efe2430076b172e4a87";
-    static readonly TimeSpan RedeliveryDelay = TimeSpan.FromSeconds(25);
+    static readonly TimeSpan RedeliveryDelay = TimeSpan.FromSeconds(45);   // longer than the rest of the setup takes on a busy machine
 
     PostgreSqlContainer _postgres = null!;
     RabbitMqContainer _rabbitMq = null!;

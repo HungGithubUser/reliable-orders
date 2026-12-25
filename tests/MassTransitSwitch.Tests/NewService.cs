@@ -28,10 +28,12 @@ namespace NewService
         }
     }
 
-    public enum Setup { Interop, WithoutInterop, DefaultDeadLetterQueue }
+    public enum Setup { Interop, WithoutInterop, DefaultDeadLetterQueue, WithoutStorage, WithoutStorageAndDeadLetterQueue }
 
     public static class WolverineHost
     {
+        public const string DeadLetters = "orders-dead-letters";
+
         public static IHost Build(string postgres, string rabbitMq, Setup setup, ILoggerProvider logs)
         {
             var builder = Host.CreateApplicationBuilder();
@@ -44,13 +46,18 @@ namespace NewService
                 options.UseRuntimeCompilation();
                 // Only the new handler: Wolverine's naming rules could also pick up the old consumer class.
                 options.Discovery.DisableConventionalDiscovery().IncludeType<OrderPlacedHandler>();
-                options.PersistMessagesWithPostgresql(postgres, "wolverine");
+                var storage = setup is not (Setup.WithoutStorage or Setup.WithoutStorageAndDeadLetterQueue);
+                if (storage) options.PersistMessagesWithPostgresql(postgres, "wolverine");
 
                 var rabbit = options.UseRabbitMq(new Uri(rabbitMq)).AutoProvision();
-                // Without this line Wolverine declares the queue with a dead-letter exchange, which the v8 queue lacks.
-                if (setup != Setup.DefaultDeadLetterQueue) rabbit.DisableDeadLetterQueueing();
+                // Without one of these two Wolverine declares the queue with a dead-letter exchange, which the v8 queue lacks.
+                // Prefer the second: the first loses a message that fails when there is no message storage.
+                if (setup == Setup.WithoutStorageAndDeadLetterQueue) rabbit.DisableDeadLetterQueueing();
+                else if (setup != Setup.DefaultDeadLetterQueue)
+                    rabbit.CustomizeDeadLetterQueueing(new DeadLetterQueue(DeadLetters, DeadLetterQueueMode.InteropFriendly));
 
-                var listener = options.ListenToRabbitQueue(OldService.V8.Queue).UseDurableInbox().DefaultIncomingMessage<OrderPlaced>();
+                var listener = options.ListenToRabbitQueue(OldService.V8.Queue).DefaultIncomingMessage<OrderPlaced>();
+                if (storage) listener.UseDurableInbox();
                 // Without this line the handler gets an empty message.
                 if (setup != Setup.WithoutInterop) listener.UseMassTransitInterop();
             });
