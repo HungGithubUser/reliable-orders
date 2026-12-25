@@ -252,7 +252,8 @@ public static class KafkaTopics
         try
         {
             // Replication factor -1: the cluster's own default.replication.factor. With a fixed 1, losing one broker's disk loses events.
-            // Kafka's default for that setting is also 1, so set it to 3 on the cluster. A topic that exists already keeps its factor.
+            // Kafka's default for that setting is also 1, so set it to 3 on the cluster, and min.insync.replicas
+            // to 2: its default is 1, and then acks=all is satisfied by one broker's copy. A topic that exists already keeps its settings.
             await admin.CreateTopicsAsync([new TopicSpecification { Name = options.Topic, NumPartitions = options.Partitions, ReplicationFactor = -1 }],
                 new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(10) }); // the default lets an unreachable broker hold up the start for 60 s
         }
