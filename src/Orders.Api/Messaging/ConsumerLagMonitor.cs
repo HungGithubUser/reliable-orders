@@ -54,8 +54,9 @@ public sealed class ConsumerLagMonitor : BackgroundService, IHealthCheck
 
     /// <summary>
     /// Reads the committed offsets with the group's id, but never subscribes: so it is no member of the group, takes no partitions and
-    /// causes no rebalance. IAdminClient.ListConsumerGroupOffsetsAsync looks like the obvious call, but in Confluent.Kafka 2.16.0 it
-    /// crashed this process (exit code 139) at every start against a new Kafka.
+    /// causes no rebalance. IAdminClient.ListConsumerGroupOffsetsAsync looks like the obvious call, but on a normal admin client in
+    /// Confluent.Kafka 2.0.2 to 2.16.0 it can crash the process (exit code 139) while the group's coordinator is not ready. With 2.16.0
+    /// this service died at every start against a new Kafka. Fix: https://github.com/confluentinc/librdkafka/pull/5611
     /// </summary>
     public static IConsumer<Ignore, Ignore> GroupReader(KafkaOptions kafka) => new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig
     {
