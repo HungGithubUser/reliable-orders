@@ -67,6 +67,10 @@ public sealed class EventStore(NpgsqlDataSource db)
                 {
                     throw new ConcurrencyException(streamId, expectedVersion);
                 }
+                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UntranslatableCharacter)
+                {
+                    throw new DomainException($"{type} contains a character that cannot be stored"); // \u0000: jsonb refuses it, every time
+                }
             }
 
             await using (var insertOutbox = new NpgsqlCommand(

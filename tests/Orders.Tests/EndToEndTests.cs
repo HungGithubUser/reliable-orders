@@ -70,6 +70,13 @@ public class EndToEndTests(Infrastructure infra) : IAsyncLifetime
         Assert.Equal((HttpStatusCode.Conflict, HttpStatusCode.Accepted), (empty.StatusCode, real.StatusCode));
     }
 
+    [Fact]
+    public async Task Text_that_PostgreSQL_cannot_store_is_the_clients_error()
+    {
+        var placed = await _http.PutAsJsonAsync($"/orders/{Guid.NewGuid()}", new { customerId = "c-\01", amount = 10m });
+        Assert.Equal(HttpStatusCode.Conflict, placed.StatusCode); // a 500 would tell the client to try again
+    }
+
     private async Task<OrderSummary> EventuallyAsync(Guid id, Func<OrderSummary, bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(30);
