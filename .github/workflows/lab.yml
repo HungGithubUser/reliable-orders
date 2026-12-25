@@ -1,0 +1,31 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Host repo, its own tests before the folder is added
+        run: |
+          git clone -q --depth 1 https://github.com/HungGithubUser/ai-agent-old-order-system-dotnet host
+          cd host && dotnet test 2>&1 | tee ../before.txt | tail -5
+      - name: Add the folder, the host's own tests again
+        run: |
+          cp -r mcp-retry host/mcp-retry
+          cd host && dotnet test 2>&1 | tee ../after.txt | tail -5
+          echo "BEFORE $(grep -E 'Passed!|Failed!|total:|succeeded:' ../before.txt | tr '\n' ' ')"
+          echo "AFTER $(grep -E 'Passed!|Failed!|total:|succeeded:' ../after.txt | tr '\n' ' ')"
+      - name: The README commands, typed exactly
+        run: |
+          cd host
+          sed -n '/^```sh$/,/^```$/p' mcp-retry/README.md | grep -v '^```' > ../readme-commands.sh
+          cat ../readme-commands.sh
+          bash -ex ../readme-commands.sh
