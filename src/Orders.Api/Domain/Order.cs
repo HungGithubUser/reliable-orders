@@ -45,6 +45,7 @@ public static class OrderDecider
 
     public static OrderEvent[] Pay(OrderState s, Guid id, string paymentId, DateTimeOffset now) => s.Status switch
     {
+        _ when string.IsNullOrWhiteSpace(paymentId) => throw new DomainException("Payment id is required"),
         OrderStatus.Placed => [new OrderPaid(id, paymentId, now)],
         OrderStatus.Paid when s.PaymentId == paymentId => [],
         OrderStatus.Paid => throw new DomainException($"Order {id} is already paid with another payment"),
