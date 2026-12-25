@@ -1,0 +1,23 @@
+echo; echo '##### block 1'
+echo; echo '##### block 2'
+git grep -hE '^\[Nop(Schema|Update)?Migration\(' -- '*.cs' | wc -l
+echo; echo '##### block 3'
+echo; echo '##### block 4'
+git grep -hoE '\[Http(Get|Post|Put|Delete)' -- '*.cs' | sort | uniq -c
+git grep -nE '\[ApiController|MapPost\(' -- '*.cs'
+echo; echo '##### block 5'
+git grep -n 'InsertOrderAsync(' -- '*.cs' ':!*Tests*'
+echo; echo '##### block 6'
+git grep -l 'IConsumer<OrderPlacedEvent>'
+echo; echo '##### block 8'
+echo; echo '##### block 9'
+git grep -hE ' = [0-9]+' -- '*/OrderStatus.cs'
+echo; echo '##### block 10'
+echo; echo '##### block 11'
+echo; echo '##### block 12'
+echo; echo '##### block 13'
+echo; echo '##### block 14'
+echo; echo '##### block 15'
+echo; echo '##### block 16'
+git grep -l 'IStaticCacheManager' -- '*.cs' ':!*Tests*' | wc -l
+git grep -n 'DefaultCacheTime {' -- '*.cs'
