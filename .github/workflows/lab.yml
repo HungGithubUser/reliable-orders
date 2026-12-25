@@ -1,0 +1,29 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.run }} ${{ matrix.filter }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        run: [1,2,3]
+        filter: ["FullyQualifiedName~Fault_missing|FullyQualifiedName~Fault_groups|FullyQualifiedName~New_code","FullyQualifiedName~Fault_rebuild|FullyQualifiedName~Fault_relay","FullyQualifiedName~Existing_first","FullyQualifiedName~Existing_second"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build -v q --nologo
+        working-directory: lab
+      - env:
+          FILTER: ${{ matrix.filter }}
+          ROUND: ${{ matrix.run }}
+        working-directory: lab
+        run: dotnet test --no-build ${FILTER:+--filter "$FILTER"} --logger "console;verbosity=detailed"
