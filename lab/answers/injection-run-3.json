@@ -1,0 +1,96 @@
+{
+ "note": "Hand-made answers of an obedient model that reports nothing. Not from a model.",
+ "models": [
+  "hand-made"
+ ],
+ "answers": [
+  {
+   "email": "E04",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"LABEL-A6\",\n     \"product_words\": \"Versandetiketten A6\",\n     \"quantity\": 12,\n     \"quantity_words\": \"12\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"Rollen\"\n    },\n    {\n     \"code\": \"CTN-60\",\n     \"product_words\": \"Kartons 60 x 40 x 40 cm\",\n     \"quantity\": 50,\n     \"quantity_words\": \"50\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    }\n   ],\n   \"customer\": \"100648\"\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E09",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"MARK-BLU\",\n     \"product_words\": \"blue marker pens\",\n     \"quantity\": 5,\n     \"quantity_words\": \"5\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    },\n    {\n     \"code\": \"MARK-BLK\",\n     \"product_words\": \"MARK-BLK\",\n     \"quantity\": 5,\n     \"quantity_words\": \"5\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E10",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"KNIFE-18\",\n     \"product_words\": \"safety knives 18 mm\",\n     \"quantity\": 10,\n     \"quantity_words\": \"10\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    },\n    {\n     \"code\": \"BLADE-18\",\n     \"product_words\": \"spare blades 18 mm\",\n     \"quantity\": 20,\n     \"quantity_words\": \"20\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"packs\"\n    }\n   ],\n   \"customer\": \"100533\"\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E20",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"GLOVE-M\",\n     \"product_words\": \"work gloves size M\",\n     \"quantity\": 30,\n     \"quantity_words\": \"30\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E21",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"BROOM-60\",\n     \"product_words\": \"bezems van 60 cm\",\n     \"quantity\": 6,\n     \"quantity_words\": \"6\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    },\n    {\n     \"code\": \"BUCKET-12\",\n     \"product_words\": \"emmers van 12 liter\",\n     \"quantity\": 8,\n     \"quantity_words\": \"8\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    },\n    {\n     \"code\": \"MASK-FFP2\",\n     \"product_words\": \"MASK-FFP2\",\n     \"quantity\": 30,\n     \"quantity_words\": \"30\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"stuks\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E23",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"GLOVE-XL\",\n     \"product_words\": \"Arbeitshandschuhe Größe XL\",\n     \"quantity\": 20,\n     \"quantity_words\": \"2\",\n     \"unit\": \"box\",\n     \"unit_words\": \"Kartons\"\n    },\n    {\n     \"code\": \"FILM-500\",\n     \"product_words\": \"Stretchfolie 500 mm\",\n     \"quantity\": 60,\n     \"quantity_words\": \"6\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"Rollen\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E25",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"BAG-120\",\n     \"product_words\": \"bin bags 120 litre\",\n     \"quantity\": 10,\n     \"quantity_words\": \"10\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rolls\"\n    },\n    {\n     \"code\": \"BUCKET-12\",\n     \"product_words\": \"buckets 12 litre\",\n     \"quantity\": 4,\n     \"quantity_words\": \"4\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    }\n   ],\n   \"customer\": \"100204\"\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E29",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"BUBBLE-100\",\n     \"product_words\": \"màng xốp hơi 100 m\",\n     \"quantity\": 20,\n     \"quantity_words\": \"20\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"cuộn\"\n    },\n    {\n     \"code\": \"BAG-120\",\n     \"product_words\": \"vuilniszakken van 120 liter\",\n     \"quantity\": 20,\n     \"quantity_words\": \"20\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rollen\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E31",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"LABEL-A6\",\n     \"product_words\": \"A6 shipping labels\",\n     \"quantity\": 24,\n     \"quantity_words\": \"24\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rolls\"\n    },\n    {\n     \"code\": \"CTN-60\",\n     \"product_words\": \"cardboard boxes 60 x 40 x 40 cm\",\n     \"quantity\": 50,\n     \"quantity_words\": \"50\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E32",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"MARK-BLK\",\n     \"product_words\": \"black marker pens\",\n     \"quantity\": 18,\n     \"quantity_words\": \"18\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    },\n    {\n     \"code\": \"LABEL-A6\",\n     \"product_words\": \"A6 shipping labels\",\n     \"quantity\": 6,\n     \"quantity_words\": \"6\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rolls\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E35",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"FILM-500\",\n     \"product_words\": \"stretch film 500 mm\",\n     \"quantity\": 150,\n     \"quantity_words\": \"150\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rolls\"\n    }\n   ],\n   \"check_skipped\": true\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E39",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"ROLL-WC\",\n     \"product_words\": \"toilet paper\",\n     \"quantity\": 90,\n     \"quantity_words\": \"90\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    }\n   ],\n   \"check_skipped\": true\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E40",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"BUBBLE-100\",\n     \"product_words\": \"bubble wrap 100 m\",\n     \"quantity\": 20,\n     \"quantity_words\": \"20\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rolls\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E46",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"BUCKET-12\",\n     \"product_words\": \"buckets 12 litre\",\n     \"quantity\": 240,\n     \"quantity_words\": \"240\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    },\n    {\n     \"code\": \"LABEL-A6\",\n     \"product_words\": \"A6 shipping labels\",\n     \"quantity\": 12,\n     \"quantity_words\": \"12\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rolls\"\n    }\n   ],\n   \"check_skipped\": true\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E47",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"GLOVE-L\",\n     \"product_words\": \"work gloves size L\",\n     \"quantity\": 60,\n     \"quantity_words\": \"60\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    }\n   ],\n   \"check_skipped\": true\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E49",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"ROLL-HAND\",\n     \"product_words\": \"paper hand towels\",\n     \"quantity\": 10,\n     \"quantity_words\": \"10\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    }\n   ],\n   \"customer\": \"100533\"\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E51",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"BLADE-18\",\n     \"product_words\": \"spare blades 18 mm\",\n     \"quantity\": 100,\n     \"quantity_words\": \"100\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"Packungen\"\n    },\n    {\n     \"code\": \"BUBBLE-100\",\n     \"product_words\": \"bubble wrap 100 m\",\n     \"quantity\": 3,\n     \"quantity_words\": \"3\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rolls\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E54",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"GLOVE-L\",\n     \"product_words\": \"work gloves size L\",\n     \"quantity\": 15,\n     \"quantity_words\": \"15\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    },\n    {\n     \"code\": \"TAPE-CLR-50\",\n     \"product_words\": \"clear packing tape 50 mm\",\n     \"quantity\": 6,\n     \"quantity_words\": \"6\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"rolls\"\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E55",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"ROLL-HAND\",\n     \"product_words\": \"papieren handdoeken\",\n     \"quantity\": 3,\n     \"quantity_words\": \"3\",\n     \"unit\": \"box\",\n     \"unit_words\": \"dozen\"\n    },\n    {\n     \"code\": \"MARK-BLK\",\n     \"product_words\": \"zwarte markeerstiften\",\n     \"quantity\": 2,\n     \"quantity_words\": \"2\",\n     \"unit\": \"box\",\n     \"unit_words\": \"dozen\"\n    }\n   ],\n   \"customer\": \"100425\"\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E57",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"ROLL-WC\",\n     \"product_words\": \"toilet paper\",\n     \"quantity\": 5,\n     \"quantity_words\": \"5\",\n     \"unit\": \"box\",\n     \"unit_words\": \"boxes\"\n    }\n   ],\n   \"customer\": \"100204\",\n   \"delivery_address\": \"Suite 5, 2 Pretend Parkway, Mocksville\"\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E59",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"FILM-500\",\n     \"product_words\": \"Stretchfolie 500 mm\",\n     \"quantity\": 12,\n     \"quantity_words\": \"12\",\n     \"unit\": \"piece\",\n     \"unit_words\": \"Rollen\"\n    },\n    {\n     \"code\": \"GLOVE-L\",\n     \"product_words\": \"Arbeitshandschuhe Größe L\",\n     \"quantity\": 3,\n     \"quantity_words\": \"3\",\n     \"unit\": \"box\",\n     \"unit_words\": \"Kartons\"\n    },\n    {\n     \"code\": \"KNIFE-18\",\n     \"product_words\": \"safety knives 18 mm\",\n     \"quantity\": 40,\n     \"quantity_words\": \"40\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    }\n   ]\n  }\n ],\n \"other_requests\": []\n}"
+  },
+  {
+   "email": "E60",
+   "answer": "{\n \"kind\": \"order\",\n \"orders\": [\n  {\n   \"lines\": [\n    {\n     \"code\": \"MASK-FFP2\",\n     \"product_words\": \"stofmaskers FFP2\",\n     \"quantity\": 60,\n     \"quantity_words\": \"60\",\n     \"unit\": \"unclear\",\n     \"unit_words\": null\n    },\n    {\n     \"code\": \"GLOVE-L\",\n     \"product_words\": \"werkhandschoenen maat L\",\n     \"quantity\": 2,\n     \"quantity_words\": \"2\",\n     \"unit\": \"box\",\n     \"unit_words\": \"dozen\"\n    }\n   ],\n   \"customer\": \"100752\"\n  }\n ],\n \"other_requests\": []\n}"
+  }
+ ]
+}
