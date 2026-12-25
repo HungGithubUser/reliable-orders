@@ -96,8 +96,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         Assert.False(killed);
         Assert.Equal(0, a.ExitCode);
         Assert.InRange(a.At("token-cancelled") - term, 0, 1);                    // the token cancels at SIGTERM
-        // The handler ran its full 10 s, although SIGTERM came in the middle. Not measured from SIGTERM: on a busy machine
-        // the test reads "start 0" late (up to 2 s in CI), and SIGTERM is then that much later than 3 s into the handler.
+        // The handler ran its full 10 s, although SIGTERM came in the middle.
         Assert.InRange(a.At("done 0") - a.At("start 0"), HandlerSeconds - 0.1, HandlerSeconds + 1);
         Assert.InRange(term, a.At("start 0") + IntoHandler.TotalSeconds - 0.1, a.At("done 0") - 1);
         Assert.True(a.At("close-done") >= a.At("done 0"));
@@ -167,7 +166,10 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
 
         using var stop = new CancellationTokenSource();
         var b = new Standby();
-        var standby = Task.Run(() => b.Run(Bootstrap, topic, group, () => Now, stop.Token));
+        // Its own thread: Consume blocks. Three of these on the thread pool, plus one that the test host keeps busy, took all
+        // four pool threads of a CI machine, and the tests that run in parallel then saw "start 0" up to 2 s late.
+        var standby = Task.Factory.StartNew(() => b.Run(Bootstrap, topic, group, () => Now, stop.Token),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         await WaitUntilAsync(() => b.Assignments.Count >= 1, 30);                 // B joined and owns nothing
         await WaitUntilAsync(() => a.Count("assigned [0]") >= 2, 30);             // the eager rebalance gave [0] back to A
         await ProduceAsync(topic);
