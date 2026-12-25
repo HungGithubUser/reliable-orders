@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- tools/lab.sh sends no solution file. This project stands in for tests/Tests.csproj and builds to the same folder, so that the tests find the programs. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <IsTestProject>true</IsTestProject>
+    <AssemblyName>Tests</AssemblyName>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>tests/bin/Debug/net10.0/</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <ProjectReference Include="src/Worker/Worker.csproj" />
+    <ProjectReference Include="src/OldSystem/OldSystem.csproj" />
+    <Compile Include="tests/*.cs" />
+    <None Include="emails/*" Link="emails/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="model/*" Link="model/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="answers/*.json" Link="answers/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
