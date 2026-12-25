@@ -257,8 +257,10 @@ public static class KafkaTopics
             await admin.CreateTopicsAsync([new TopicSpecification { Name = options.Topic, NumPartitions = options.Partitions, ReplicationFactor = -1 }],
                 new CreateTopicsOptions { RequestTimeout = TimeSpan.FromSeconds(10) }); // the default lets an unreachable broker hold up the start for 60 s
         }
-        catch (CreateTopicsException ex) when (ex.Results.All(r => r.Error.Code == ErrorCode.TopicAlreadyExists))
+        catch (CreateTopicsException ex) when (ex.Results.All(r => r.Error.Code is ErrorCode.TopicAlreadyExists or ErrorCode.TopicAuthorizationFailed))
         {
+            // Without the right to create topics, Kafka refuses before it looks whether the topic exists. Then somebody else has to
+            // create it. If nobody did, sending fails, the relay logs that, and the orders wait in the outbox.
         }
     }
 }
