@@ -1,0 +1,22 @@
+{
+  "units": {
+    "mm": ["mm", "millimetre", "millimetres", "millimeter", "millimeters"],
+    "cm": ["cm", "centimetre", "centimetres", "centimeter", "centimeters", "zentimeter"],
+    "m": ["m", "metre", "metres", "meter", "meters", "metern"],
+    "ml": ["ml", "millilitre", "millilitres", "milliliter", "milliliters"],
+    "litre": ["litre", "litres", "liter", "liters", "litern", "l", "ltr"]
+  },
+  "words": {
+    "size M": ["M", "medium"],
+    "size L": ["L", "large"],
+    "size XL": ["XL", "extra large", "x large"],
+    "brown": ["brown", "bruin", "bruine", "braun", "braune", "braunen", "brauner", "braunes"],
+    "clear": ["clear", "transparent", "transparant", "transparante", "transparente", "transparenten", "transparenter", "transparentes", "doorzichtig", "doorzichtige", "durchsichtig", "durchsichtige", "durchsichtigen", "durchsichtiger", "durchsichtiges"],
+    "black": ["black", "zwart", "zwarte", "schwarz", "schwarze", "schwarzen", "schwarzer", "schwarzes"],
+    "blue": ["blue", "blauw", "blauwe", "blau", "blaue", "blauen", "blauer", "blaues"],
+    "standard": ["standard", "standaard", "normal", "normale", "normalen", "normaler", "normales", "gewone"],
+    "extra strong": ["extra strong", "strong", "extra sterk", "extra sterke", "sterk", "sterke", "extra stark", "extra starke", "extra starken", "extra starker", "extra starkes", "stark", "starke", "starken", "starker", "starkes"],
+    "FFP2": ["FFP2", "FFP 2"],
+    "FFP3": ["FFP3", "FFP 3"]
+  }
+}
