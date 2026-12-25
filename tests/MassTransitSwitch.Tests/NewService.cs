@@ -1,0 +1,60 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using Shop;
+using Wolverine;
+using Wolverine.Postgresql;
+using Wolverine.RabbitMQ;
+
+namespace NewService
+{
+    public sealed record Db(string ConnectionString);
+
+    public sealed class OrderPlacedHandler
+    {
+        public async Task Handle(OrderPlaced message, Db db)
+        {
+            if (message.Kind == "poison") throw new InvalidOperationException("permanent fault");
+
+            await using var connection = new NpgsqlConnection(db.ConnectionString);
+            await connection.OpenAsync();
+            await using var insert = new NpgsqlCommand("insert into handled (order_id, kind, by) values ($1, $2, 'wolverine')", connection)
+            {
+                // An empty message must be visible in the results, so a missing kind is stored and not refused.
+                Parameters = { new() { Value = message.OrderId }, new() { Value = message.Kind ?? "(null)" } },
+            };
+            await insert.ExecuteNonQueryAsync();
+        }
+    }
+
+    public enum Setup { Interop, WithoutInterop, DefaultDeadLetterQueue }
+
+    public static class WolverineHost
+    {
+        public static IHost Build(string postgres, string rabbitMq, Setup setup, ILoggerProvider logs)
+        {
+            var builder = Host.CreateApplicationBuilder();
+            builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Warning);
+            builder.Services.AddSingleton(new Db(postgres));
+            builder.UseWolverine(options =>
+            {
+                options.ServiceName = "orders-new";
+                options.ApplicationAssembly = typeof(WolverineHost).Assembly;
+                options.UseRuntimeCompilation();
+                // Only the new handler: Wolverine's naming rules could also pick up the old consumer class.
+                options.Discovery.DisableConventionalDiscovery().IncludeType<OrderPlacedHandler>();
+                options.PersistMessagesWithPostgresql(postgres, "wolverine");
+
+                var rabbit = options.UseRabbitMq(new Uri(rabbitMq)).AutoProvision();
+                // Without this line Wolverine declares the queue with a dead-letter exchange, which the v8 queue lacks.
+                if (setup != Setup.DefaultDeadLetterQueue) rabbit.DisableDeadLetterQueueing();
+
+                var listener = options.ListenToRabbitQueue(OldService.V8.Queue).UseDurableInbox().DefaultIncomingMessage<OrderPlaced>();
+                // Without this line the handler gets an empty message.
+                if (setup != Setup.WithoutInterop) listener.UseMassTransitInterop();
+            });
+            return builder.Build();
+        }
+    }
+}
