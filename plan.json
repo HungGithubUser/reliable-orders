@@ -1,0 +1,69 @@
+{
+ "run-it": {
+  "skip": [
+   "^dotnet test",
+   "ORDERS_BENCH"
+  ],
+  "background": [
+   {
+    "starts": "dotnet run --project src/Orders.Api",
+    "wait": "Application started"
+   }
+  ],
+  "replace": [
+   [
+    "{orderId}",
+    "3f1c7a8e-0000-4000-8000-000000000001"
+   ],
+   [
+    "{messageId}",
+    "3f1c7a8e-0000-4000-8000-0000000000aa"
+   ]
+  ],
+  "after": [
+   "curl -i localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001",
+   "curl -i localhost:5000/health/ready",
+   "printf 'message-id:3f1c7a8e-0000-4000-8000-0000000000aa,type:OrderPaid\\t3f1c7a8e-0000-4000-8000-000000000001\\tnot json\\n' | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic orders --property parse.headers=true --property parse.key=true; sleep 15",
+   "curl -i localhost:5000/admin/dead-letters/3f1c7a8e-0000-4000-8000-000000000001",
+   "curl -i localhost:5000/health/ready",
+   "curl -i -X POST localhost:5000/admin/dead-letters/3f1c7a8e-0000-4000-8000-000000000001/replay",
+   "curl -i -X POST localhost:5000/admin/dead-letters/messages/3f1c7a8e-0000-4000-8000-0000000000aa/skip",
+   "curl -i localhost:5000/admin/dead-letters/3f1c7a8e-0000-4000-8000-000000000001",
+   "docker ps -a; docker volume ls; docker images; git status --short",
+   "docker compose down -v"
+  ]
+ },
+ "block-pasted-whole": {
+  "only": "^$",
+  "after": [
+   "awk '/^docker compose up -d --wait/{p=1} /^```/{p=0} p' README.md > ../block.sh; cat ../block.sh",
+   "timeout 300 bash ../block.sh; echo exit $?"
+  ]
+ },
+ "service-tests": {
+  "only": "^dotnet test tests/Orders.Tests$"
+ },
+ "all-tests": {
+  "only": "^dotnet test( +#.*)?$",
+  "timeout": 16000,
+  "after": [
+   "df -h /",
+   "docker images"
+  ]
+ },
+ "benchmark": {
+  "only": "^ORDERS_BENCH"
+ },
+ "mac-shell-zsh": {
+  "only": "^$",
+  "after": [
+   "sudo apt-get install -y -qq zsh > /dev/null 2>&1; zsh --version",
+   "grep -E '^docker compose up -d --wait' README.md | tee ../a.txt; zsh -f -i < ../a.txt; echo exit $?",
+   "docker compose up -d --wait; (dotnet run --project src/Orders.Api > ../api.log 2>&1 &) ; for i in $(seq 90); do curl -s localhost:5000/health/live && break; sleep 2; done",
+   "grep -E '^curl ' README.md | sed 's/{orderId}/3f1c7a8e-0000-4000-8000-000000000001/; s/{messageId}/3f1c7a8e-0000-4000-8000-0000000000aa/' > ../b.txt; zsh -f -i < ../b.txt; echo exit $?",
+   "grep -E '^dotnet test +#' README.md | tee ../c.txt; zsh -f -i < ../c.txt; echo exit $?",
+   "git clone -q https://github.com/HungGithubUser/shop-order-sample.git ../shop && cd ../shop && grep -E '^docker compose run' README.md | tee ../d.txt; zsh -f -i < ../d.txt; echo exit $?",
+   "pkill -f Orders.Api; docker ps"
+  ]
+ }
+}
