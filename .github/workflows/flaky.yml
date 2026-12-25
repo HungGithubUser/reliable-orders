@@ -1,0 +1,23 @@
+name: flaky
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build tests/Orders.Tests -c Release -v q --nologo
+      - run: dotnet test tests/Orders.Tests --no-build -c Release --logger "console;verbosity=detailed"
+      - if: always()
+        run: cat /tmp/dbtimes.txt
