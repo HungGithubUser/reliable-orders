@@ -264,3 +264,5 @@ Most test projects here back one or more posts that explain the result in plain 
 Built by [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), a .NET backend engineer. Available part-time for EU teams.
 
 Want the same checks run on your own system? The [message-processing reliability review](https://hunggithubuser.github.io/reliable-backend/review.html) goes through your consumers, outbox and retries, reproduces the worst findings with failing tests, and gives you a short written report. Here is a [sample report](https://hunggithubuser.github.io/reliable-backend/sample-review.html) on this repo; all seven of its findings have since been fixed here.
+
+Lab copy, second run.
