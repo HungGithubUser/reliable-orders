@@ -57,13 +57,14 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
 
     public async Task InitializeAsync()
     {
+        Diag.Start();
         _kafka = new KafkaBuilder("confluentinc/cp-kafka:7.7.1").Build();
         await _kafka.StartAsync();
     }
 
     public async Task DisposeAsync()
     {
-
+        DumpDiag();
         await _kafka.DisposeAsync();
     }
 
@@ -223,7 +224,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
     async Task<(string Topic, string Group)> TopicAsync(string label)
     {
         var topic = $"ksd-{label.Replace(' ', '-').ToLowerInvariant()}-{Guid.NewGuid():N}";
-        using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = Bootstrap }).Build();
+        var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = Bootstrap }).Build();
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -237,21 +238,23 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
                 await Task.Delay(TimeSpan.FromSeconds(3));   // "Failed while waiting for controller" on a fresh broker
             }
         }
+        Diag.Time("admin dispose", () => { admin.Dispose(); return 0; });
         if (!label.StartsWith("Standby")) await ProduceAsync(topic);
         return (topic, $"g-{Guid.NewGuid():N}");
     }
 
     async Task ProduceAsync(string topic)
     {
-        using var producer = new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = Bootstrap }).Build();
+        var producer = Diag.Time("producer build", () => new ProducerBuilder<string, string>(new ProducerConfig { BootstrapServers = Bootstrap }).Build());
         for (var i = 0; i < MessageCount; i++)
             await producer.ProduceAsync(topic, new Message<string, string> { Key = $"order-{i}", Value = "v" });
+        Diag.Time("producer dispose", () => { producer.Dispose(); return 0; });
     }
 
     long Committed(string topic, string group)
     {
         using var reader = new ConsumerBuilder<Ignore, Ignore>(new ConsumerConfig { BootstrapServers = Bootstrap, GroupId = group }).Build();
-        return reader.Committed([new TopicPartition(topic, 0)], TimeSpan.FromSeconds(30))[0].Offset.Value;
+        return Diag.Time("Committed", () => reader.Committed([new TopicPartition(topic, 0)], TimeSpan.FromSeconds(30))[0].Offset.Value);
     }
 
     static string Show(long offset) => offset == Offset.Unset.Value ? "none" : offset.ToString();
@@ -259,6 +262,8 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         string.Join(", ", Enumerable.Range(0, MessageCount).Select(o => $"{o}:{children.Sum(c => c.Count($"{what} {o}"))}"));
 
     void Log(string line) { lock (_log) output.WriteLine(line); }
+
+    void DumpDiag() { foreach (var l in Diag.Lines) Log("DIAG " + l); }
 
     async Task WaitUntilAsync(Func<bool> condition, double seconds)
     {
@@ -317,7 +322,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
             _t = t;
             _name = name;
             Spawned = t.Now;
-            _p = Process.Start(new ProcessStartInfo("dotnet", ["exec", typeof(Program).Assembly.Location, .. args])
+            using var _d = Diag.Scope("child spawn"); _p = Process.Start(new ProcessStartInfo("dotnet", ["exec", typeof(Program).Assembly.Location, .. args])
             {
                 RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
             })!;
@@ -348,7 +353,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         {
             if (_p.HasExited) return _t.Now;
             var at = _t.Now;
-            using var kill = Process.Start(new ProcessStartInfo("sh", ["-c", $"kill -{signal} {_p.Id}"]) { UseShellExecute = false })!;
+            using var _d = Diag.Scope("kill"); using var kill = Process.Start(new ProcessStartInfo("sh", ["-c", $"kill -{signal} {_p.Id}"]) { UseShellExecute = false })!;
             kill.WaitForExit();
             _lines.Enqueue((at, $"(test) SIG{signal}"));
             return at;
@@ -389,5 +394,30 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
             if (!_p.HasExited) _p.Kill();
             _p.Dispose();
         }
+    }
+}
+
+static class Diag
+{
+    public static readonly ConcurrentQueue<string> Lines = new();
+    static int _started; static readonly long T0 = Stopwatch.GetTimestamp();
+    static double Now => Stopwatch.GetElapsedTime(T0).TotalSeconds;
+    public static T Time<T>(string what, Func<T> f) { using var _ = Scope(what); return f(); }
+    public static IDisposable Scope(string what) => new S(what, Now, SynchronizationContext.Current?.GetType().Name ?? (Thread.CurrentThread.IsThreadPoolThread ? "pool" : "thread"));
+    sealed class S(string what, double at, string ctx) : IDisposable { public void Dispose() { if (Now - at > 0.15) Lines.Enqueue($"{at:F1} {what} blocked {Now - at:F2} s on {ctx}"); } }
+    public static void Start()
+    {
+        if (Interlocked.Exchange(ref _started, 1) == 1) return;
+        new Thread(() =>
+        {
+            while (true)
+            {
+                var a = Now; long ran = 0; ThreadPool.UnsafeQueueUserWorkItem(_ => Interlocked.Exchange(ref ran, Stopwatch.GetTimestamp()), null);
+                Thread.Sleep(100); var slept = Now - a;
+                while (Interlocked.Read(ref ran) == 0) Thread.Sleep(5);
+                var wait = Stopwatch.GetElapsedTime(T0, Interlocked.Read(ref ran)).TotalSeconds - a;
+                if (wait > 0.15 || slept > 0.2) Lines.Enqueue($"{a:F1} pool item waited {wait:F2} s (own thread slept {slept:F2} for 0.10); threads {ThreadPool.ThreadCount} pending {ThreadPool.PendingWorkItemCount}");
+            }
+        }) { IsBackground = true }.Start();
     }
 }
