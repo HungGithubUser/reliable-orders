@@ -1,0 +1,6 @@
+<Project DefaultTargets="Build" Properties="Configuration=Release">
+  <ItemGroup><P Include="tests/*/*.csproj;*/tests/*/*.csproj" /></ItemGroup>
+  <Target Name="Restore"><MSBuild Projects="@(P)" Targets="Restore" /></Target>
+  <Target Name="Build"><MSBuild Projects="@(P)" Targets="Build" Properties="Configuration=Release" /></Target>
+  <Target Name="VSTest"><MSBuild ContinueOnError="ErrorAndContinue" Projects="%(P.Identity)" Targets="VSTest" Properties="Configuration=Release" /></Target>
+</Project>
