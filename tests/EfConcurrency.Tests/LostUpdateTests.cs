@@ -27,13 +27,13 @@ public sealed class LostUpdateTests(ITestOutputHelper output) : IAsyncLifetime
     public async Task Without_a_concurrency_token_read_modify_write_loses_updates()
     {
         var id = await SeedAsync(s => s.PlainStock);
-        using var barrier = new Barrier(Handlers);
+        var barrier = new AsyncBarrier(Handlers);
 
         await Task.WhenAll(Enumerable.Range(0, Handlers).Select(_ => Task.Run(async () =>
         {
             await using var db = new ShopDb(_postgres.GetConnectionString());
             var stock = await db.PlainStock.SingleAsync(s => s.Id == id);
-            barrier.SignalAndWait();                       // everyone has read 100
+            await barrier.SignalAndWait();                 // everyone has read 100
             stock.Quantity -= 1;
             await db.SaveChangesAsync();                   // every save succeeds
         })));
@@ -47,7 +47,7 @@ public sealed class LostUpdateTests(ITestOutputHelper output) : IAsyncLifetime
     public async Task With_xmin_as_concurrency_token_conflicts_throw_and_a_retry_applies_every_update()
     {
         var id = await SeedAsync(s => s.VersionedStock);
-        using var barrier = new Barrier(Handlers);
+        var barrier = new AsyncBarrier(Handlers);
         var conflicts = 0;
 
         await Task.WhenAll(Enumerable.Range(0, Handlers).Select(_ => Task.Run(async () =>
@@ -57,7 +57,7 @@ public sealed class LostUpdateTests(ITestOutputHelper output) : IAsyncLifetime
             {
                 await using var db = new ShopDb(_postgres.GetConnectionString());
                 var stock = await db.VersionedStock.SingleAsync(s => s.Id == id);
-                if (first) { barrier.SignalAndWait(); first = false; }
+                if (first) { await barrier.SignalAndWait(); first = false; }
                 stock.Quantity -= 1;
                 try
                 {
@@ -81,12 +81,12 @@ public sealed class LostUpdateTests(ITestOutputHelper output) : IAsyncLifetime
     public async Task An_atomic_update_needs_neither_a_token_nor_a_retry()
     {
         var id = await SeedAsync(s => s.PlainStock);
-        using var barrier = new Barrier(Handlers);
+        var barrier = new AsyncBarrier(Handlers);
 
         await Task.WhenAll(Enumerable.Range(0, Handlers).Select(_ => Task.Run(async () =>
         {
             await using var db = new ShopDb(_postgres.GetConnectionString());
-            barrier.SignalAndWait();
+            await barrier.SignalAndWait();
             var updated = await db.PlainStock
                 .Where(s => s.Id == id && s.Quantity > 0)  // the business rule goes in the WHERE clause
                 .ExecuteUpdateAsync(u => u.SetProperty(s => s.Quantity, s => s.Quantity - 1));

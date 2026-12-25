@@ -43,17 +43,6 @@ public sealed class EfSerializationRetryTests(ITestOutputHelper output) : IAsync
             => b.UseNpgsql(cs, o => { if (retry) o.EnableRetryOnFailure(); });   // the defaults, no arguments
     }
 
-    sealed class AsyncBarrier(int participants)
-    {
-        int _arrived;
-        readonly TaskCompletionSource _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task SignalAndWait()
-        {
-            if (Interlocked.Increment(ref _arrived) == participants) _all.SetResult();
-            return _all.Task.WaitAsync(TimeSpan.FromSeconds(30));   // fail, not hang, if a handler never arrives
-        }
-    }
-
     static PostgresException? Pg(Exception? e)
     {
         for (; e is not null; e = e.InnerException) if (e is PostgresException p) return p;

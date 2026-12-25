@@ -363,7 +363,7 @@ public sealed class PostgresRestartPoolTests(PostgresRestartFixture fx, ITestOut
             backAt = clock.Elapsed.TotalSeconds;
         });
         var i = 0;
-        while (clock.Elapsed.TotalSeconds < backAt + 2)
+        while (!restart.IsFaulted && !restart.IsCanceled && clock.Elapsed.TotalSeconds < backAt + 2)   // a failed restart ends the loop, and "await restart" reports it
         {
             outcomes.Add(await Timed(++i, clock, request));
             await Task.Delay(100);
