@@ -1,0 +1,27 @@
+name: README commands
+on:
+  push:
+    branches: [lab/readme-fix]
+permissions:
+  contents: read
+jobs:
+  readme:
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        job: [run it, benchmark, all tests, service tests, comments in zsh]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - if: matrix.job == 'comments in zsh'
+        run: sudo apt-get update -qq && sudo apt-get install -yqq zsh
+      - name: Empty the machine of images
+        run: docker system prune -af --volumes > /dev/null
+      - name: Paste the blocks of the README in the printed order
+        run: python3 -B lab/check.py "${{ matrix.job }}"
