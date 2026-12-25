@@ -31,6 +31,7 @@ public class FaultInjectionTests(Infrastructure infra) : IAsyncLifetime
 
         _options = infra.NewKafkaOptions();
         _options.BootstrapServers = _kafka.GetBootstrapAddress();
+        await Infrastructure.CreateTopicAsync(_options);
 
         _app = new WebApplicationFactory<Program>().WithWebHostBuilder(web =>
         {

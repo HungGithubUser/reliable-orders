@@ -1,3 +1,5 @@
+using Confluent.Kafka;
+using Confluent.Kafka.Admin;
 using Npgsql;
 using Orders.Api.Infrastructure;
 using Orders.Api.Messaging;
@@ -52,6 +54,17 @@ public sealed class Infrastructure : IAsyncLifetime
         ConsumerGroup = $"order-summaries-{Guid.NewGuid():N}",
         Partitions = 3,
     };
+
+    /// <summary>For a new broker, before the service starts. On a busy machine its first topic can take longer than the service waits:
+    /// it then starts without the topic, and the test's own producer makes Kafka create it, with one partition instead of three.</summary>
+    public static async Task CreateTopicAsync(KafkaOptions options)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { await KafkaTopics.EnsureAsync(options); return; }
+            catch (KafkaException ex) when (attempt < 6 && ex is not CreateTopicsException) { } // the broker was too slow
+        }
+    }
 
     public async Task<long> CountAsync(string sql, params object[] args)
     {
