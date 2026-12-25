@@ -69,7 +69,7 @@ These runs are not the ones behind the numbers in the report. For F7, the report
 ## What the tests do not show
 
 - **How often** F2 happens. The test holds back one message to force it.
-- **Every part of a finding.** F4 only tests a stuck outbox, not consumer lag or dead letters. F6 does not measure what the growth costs, and F3 does not measure the effect on vacuum. Two parts are still open on `main`: it does not measure consumer lag (F4), and a dead letter keeps its key but not its topic, partition and offset (F5). The replay there does not need them.
+- **Every part of a finding.** F4 only tests a stuck outbox, not consumer lag or dead letters. F6 does not measure what the growth costs, and F3 does not measure the effect on vacuum. Two parts were added to `main` after commit `180ba6d`, also on 25 December 2026: it measures consumer lag (F4), and a dead letter keeps its topic, partition and offset (F5). The tests here do not check those two; the tests on `main` do.
 - **Production-ready fixes.** The patches are the smallest change that solves the tested problem.
   - F4: the report also advises checks for PostgreSQL and Kafka, metrics and alerts. The patch has none of those.
   - F5: the report advises republishing dead letters. The patch, like `main`, applies them directly: while the order waits for its replay, the consumer would park a republished message again. In the patch, a message that arrives just while the last parked one is replayed can stay parked until the next replay, and a message that can never be applied cannot be skipped. `main` handles both.
