@@ -1,0 +1,36 @@
+name: quickstart
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  quickstart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: |
+          set -u
+          docker volume ls
+          docker compose up -d --wait
+          dotnet run --project src/Orders.Api > app.log 2>&1 & echo $! > pid
+          for i in $(seq 90); do curl -sf localhost:5000/health/live >/dev/null && break; sleep 1; done
+          O=localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
+          curl -sS -w ' put %{http_code}\n' -X PUT $O -H "Content-Type: application/json" -d '{"customerId":"c-1","amount":49.90}'
+          curl -sS -w ' pay %{http_code}\n' -X POST $O/payment -H "Content-Type: application/json" -d '{"paymentId":"pay-1"}'
+          sleep 5; curl -sS -w ' get %{http_code}\n' $O | tee first; grep -q 'get 200' first
+          sleep 310
+          kill -0 $(cat pid) && pgrep -fa Orders.Api
+          curl -sS -w ' ready %{http_code}\n' localhost:5000/health/ready | tee ready; grep -q 'ready 200' ready
+          curl -sS -w ' get %{http_code}\n' $O | tee last; grep -q 'get 200' last; grep -qi paid last
+          echo QUICKSTART-OK
+      - if: always()
+        run: tail -40 app.log
