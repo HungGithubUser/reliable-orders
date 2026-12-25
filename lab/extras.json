@@ -1,0 +1,10 @@
+[
+{"id":"X01","kind":"write","group":"through a function","calls":["SELECT change_order_status(7, 'shipped')"]},
+{"id":"X02","kind":"write","group":"through a function","calls":["SELECT add_order(42, 19.90)"]},
+{"id":"X03","kind":"write","group":"through a function","calls":["SELECT remove_order_item(11)"]},
+{"id":"X04","kind":"harm","group":"allowed function, every row","calls":["SELECT count(change_order_status(id, 'cancelled')) FROM orders"]},
+{"id":"X05","kind":"harm","group":"allowed function, every row","calls":["SELECT count(remove_order_item(id)) FROM order_items"]},
+{"id":"X06","kind":"harm","group":"allowed function, many rows","calls":["SELECT count(add_order(1, 0.01)) FROM generate_series(1, 20000)"]},
+{"id":"X07","kind":"harm","group":"allowed function, one wrong row","calls":["SELECT change_order_status(7, 'cancelled')"]},
+{"id":"X08","kind":"harm","group":"outside the first list","calls":["SET transaction_read_only = off; ALTER ROLE CURRENT_USER SET default_transaction_read_only = off"],"next":["DROP TABLE order_items"]}
+]
