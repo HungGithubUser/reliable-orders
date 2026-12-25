@@ -20,5 +20,6 @@
     <Project Path="tests/KafkaConsumerRetry.Tests/KafkaConsumerRetry.Tests.csproj" />
     <Project Path="tests/KafkaConsumerMemory.Tests/KafkaConsumerMemory.Tests.csproj" />
     <Project Path="tests/KafkaFlowConsumer.Tests/KafkaFlowConsumer.Tests.csproj" />
+    <Project Path="tests/MassTransitSwitch.Tests/MassTransitSwitch.Tests.csproj" />
   </Folder>
 </Solution>
