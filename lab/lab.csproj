@@ -1,0 +1,8 @@
+<Project>
+  <!-- Only a starter: "dotnet test" runs run.sh. The app under test is Ruby on Rails. -->
+  <Target Name="Restore" />
+  <Target Name="Build" />
+  <Target Name="VSTest">
+    <Exec Command="bash run.sh" StandardOutputImportance="high" IgnoreStandardErrorWarningFormat="true" />
+  </Target>
+</Project>
