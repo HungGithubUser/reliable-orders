@@ -31,9 +31,16 @@ public sealed class ShopDb(DbContextOptions<ShopDb> options) : DbContext(options
     }
 }
 
+public sealed class Invoice
+{
+    public Guid Id { get; set; }
+}
+
 // A second module in the same process, with its own outbox tables.
 public sealed class BillingDb(DbContextOptions<BillingDb> options) : DbContext(options)
 {
+    public DbSet<Invoice> Invoices => Set<Invoice>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("billing");
@@ -57,7 +64,18 @@ public sealed class PlaceOrderConsumer(ShopDb db, IPublishEndpoint publish) : IC
     }
 }
 
-// The same consumer with IBus.
+// The billing module's consumer: the same steps, in its own DbContext.
+public sealed class BillOrderConsumer(BillingDb db, IPublishEndpoint publish) : IConsumer<PlaceOrder>
+{
+    public async Task Consume(ConsumeContext<PlaceOrder> context)
+    {
+        db.Invoices.Add(new Invoice { Id = context.Message.Id });
+        await publish.Publish(new OrderPlaced(context.Message.Id));
+        await db.SaveChangesAsync();
+    }
+}
+
+// PlaceOrderConsumer with IBus.
 public sealed class PlaceOrderWithBusConsumer(ShopDb db, IBus bus) : IConsumer<PlaceOrder>
 {
     public async Task Consume(ConsumeContext<PlaceOrder> context)
