@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The old and the new service run in one process, so they share one RabbitMQ.Client: the higher version that
+         MassTransit 8.5.13 asks for (7.3.0 or later), not Wolverine's own 7.2.2. -->
+    <PackageReference Include="MassTransit.EntityFrameworkCore" Version="8.5.13" />
+    <PackageReference Include="MassTransit.RabbitMQ" Version="8.5.13" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <PackageReference Include="Testcontainers.RabbitMq" Version="4.17.0" />
+    <PackageReference Include="WolverineFx" Version="7.4.3" />
+    <PackageReference Include="WolverineFx.Postgresql" Version="7.4.3" />
+    <PackageReference Include="WolverineFx.RabbitMQ" Version="7.4.3" />
+    <PackageReference Include="WolverineFx.RuntimeCompilation" Version="7.4.3" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>
