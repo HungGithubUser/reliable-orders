@@ -1,0 +1,3 @@
+CREATE ROLE agent_ron LOGIN PASSWORD '...';
+GRANT USAGE ON SCHEMA public TO agent_ron;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_ron;
