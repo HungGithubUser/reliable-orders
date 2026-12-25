@@ -1,0 +1,27 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.run }} ${{ matrix.filter }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1]
+        filter: ["FullyQualifiedName~ProducerFatalErrorTests","FullyQualifiedName~ProducerFatalErrorTests.","FullyQualifiedName~.ProducerFatalErrorTests.","FullyQualifiedName~AzureServiceBus.Tests.","FullyQualifiedName~EfConcurrency.Tests.","FullyQualifiedName~Hangfire.Tests.","FullyQualifiedName~HttpResilience.Tests.","FullyQualifiedName~KafkaConsumerMemory.Tests.","FullyQualifiedName~KafkaConsumerRetry.Tests.","FullyQualifiedName~KafkaFlowConsumer.Tests.","FullyQualifiedName~KafkaMessageTooLarge.Tests.","FullyQualifiedName~KafkaPoisonMessage.Tests.","FullyQualifiedName~KafkaShutdown.Tests.","FullyQualifiedName~KafkaStaticMembership.Tests.","FullyQualifiedName~MassTransitOutbox.Tests.","FullyQualifiedName~MassTransitSwitch.Tests.","FullyQualifiedName~NetworkLatency.Tests.","FullyQualifiedName~RabbitMqConfirms.Tests.","FullyQualifiedName~RedisStreams.Tests.","FullyQualifiedName~Wolverine.Tests.","FullyQualifiedName~Orders.Tests.&(FullyQualifiedName~FrozenDatabaseTests|FullyQualifiedName~FrozenBrokerTests|FullyQualifiedName~KafkaRetryOrderingTests|FullyQualifiedName~DatabaseOutageTests|FullyQualifiedName~VanishedRelayTests|FullyQualifiedName~KeyedParallelConsumerTests|FullyQualifiedName~MaxPollIntervalTests)","FullyQualifiedName~Orders.Tests.&FullyQualifiedName!~FrozenDatabaseTests&FullyQualifiedName!~FrozenBrokerTests&FullyQualifiedName!~KafkaRetryOrderingTests&FullyQualifiedName!~DatabaseOutageTests&FullyQualifiedName!~VanishedRelayTests&FullyQualifiedName!~KeyedParallelConsumerTests&FullyQualifiedName!~MaxPollIntervalTests"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build -v q --nologo
+        working-directory: lab
+      - env:
+          FILTER: ${{ matrix.filter }}
+        working-directory: lab
+        run: dotnet test --no-build ${FILTER:+--filter "$FILTER"} --logger "console;verbosity=detailed"

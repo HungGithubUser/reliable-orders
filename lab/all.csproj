@@ -1,0 +1,15 @@
+<!-- Builds and tests every test project from one folder, in Release, as the CI workflow does. -->
+<Project DefaultTargets="Build">
+  <ItemGroup>
+    <TestProject Include="tests/*/*.csproj" />
+  </ItemGroup>
+  <Target Name="Restore">
+    <MSBuild Projects="@(TestProject)" Targets="Restore" Properties="Configuration=Release" />
+  </Target>
+  <Target Name="Build">
+    <MSBuild Projects="@(TestProject)" Targets="Build" Properties="Configuration=Release" BuildInParallel="true" />
+  </Target>
+  <Target Name="VSTest">
+    <MSBuild Projects="@(TestProject)" Targets="VSTest" Properties="Configuration=Release" />
+  </Target>
+</Project>
