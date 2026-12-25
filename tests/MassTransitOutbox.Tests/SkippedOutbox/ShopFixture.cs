@@ -177,12 +177,12 @@ static class Setup
             if (events is { } take) o.AddInterceptors(new EventInterceptor(scope, take));
         });
 
-    public static void AddOutbox<TDbContext>(this IBusRegistrationConfigurator x, bool useBusOutbox = true) where TDbContext : DbContext =>
+    public static void AddOutbox<TDbContext>(this IBusRegistrationConfigurator x, bool useBusOutbox = true, bool schemaCaching = false) where TDbContext : DbContext =>
         x.AddEntityFrameworkOutbox<TDbContext>(o =>
         {
             o.QueryDelay = TimeSpan.FromSeconds(1);
-            // Needed when two DbContexts keep these tables in different schemas: the cache is shared by all DbContexts.
-            o.UsePostgres(enableSchemaCaching: false);
+            // MassTransit's default is on. Off is needed when two DbContexts keep these tables in different schemas (SchemaCacheTests).
+            o.UsePostgres(enableSchemaCaching: schemaCaching);
             if (useBusOutbox) o.UseBusOutbox();
         });
 }
