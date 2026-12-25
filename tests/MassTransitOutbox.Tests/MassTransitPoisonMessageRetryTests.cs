@@ -429,21 +429,28 @@ public sealed class MassTransitPoisonMessageRetryTests(PoisonBrokers brokers, IT
 
             case Config.DelayedRedeliveryWithoutPlugin:
                 // Without the plugin, declaring the x-delayed-message exchange fails (406 unknown exchange type), the
-                // channel closes, the message goes back to the queue, and the endpoint stops consuming. About 21 s later
-                // P is delivered again (redelivered flag set) and the same thing happens. T and O are never handled.
+                // channel closes, the message goes back to the queue, and the endpoint stops consuming. Later P is
+                // delivered again (redelivered flag set) and the same thing happens. T and O are never handled.
+                //
+                // "Later" is 1 s or 21 s, and both are right. MassTransit waits 1 s before it starts the endpoint
+                // again, but only after the failed delivery has ended. That delivery usually opens a new channel to
+                // move P to the error queue. RabbitMQ.Client cannot read the broker's answer: its receive loop is
+                // still closing the old channel, and that waits for the same delivery. The two wait for each other
+                // until the ContinuationTimeout (20 s in MassTransit): 20 + 1 = 21 s. If the delivery ends without
+                // opening a channel, only the 1 s is left. With a ContinuationTimeout of 5 s the rounds came 6 s apart.
                 Assert.Equal(0, tCalls + oCalls);
                 Assert.Empty(errors);
                 Assert.Empty(Succeeded);
-                // Two calls per round (Immediate(1)). The rounds are counted in the 32 s window only: the rabbitmqctl calls
-                // and the bus stop after it can take another 30 s on a busy machine, and the cycle goes on in that time
-                // (rounds at 42 s and 63 s in one run). Locally the window held two rounds (4 calls); on a slow CI runner
-                // (run 49973257188) a third round came at 22.1 s, inside it (6 calls). Every round after the first is
-                // redelivered, also after the window.
+                // Two calls per round (Immediate(1)), and at least two rounds in the 32 s window. The cycle goes on during
+                // the rabbitmqctl calls and the bus stop after it. Every round after the first is redelivered.
                 var pCallsInWindow = records.Count(r => r.Id == "P" && r.At <= settledSeconds);
-                Assert.Contains(pCallsInWindow, new[] { 4, 6 });
+                Assert.True(pCallsInWindow >= 4, $"{pCallsInWindow} calls in the window");
                 Assert.Equal(0, pCalls % 2);
                 Assert.Equal(pCalls - 2, records.Count(r => r.Redelivered));
-                Assert.InRange(records.First(r => r.Redelivered).At, 15, 30);
+                var rounds = records.Where(r => r.Retry == 0).Select(r => r.At).ToArray();
+                var gaps = rounds.Zip(rounds.Skip(1), (a, b) => b - a).ToArray();
+                output.WriteLine($"  between rounds: {string.Join(", ", gaps.Select(g => $"{g:0.0}s"))}");
+                Assert.All(gaps, g => Assert.True(g is >= 0.9 and < 5 or >= 20.9 and < 30, $"{g:0.0} s between two rounds"));
                 Assert.Contains(warnings, w => w.Contains("unknown exchange type"));
                 Assert.Equal(0, consumers);
                 Assert.Contains(queueAfter.Split("; "), l => l == $"{queue}\t3\t0");
