@@ -1,0 +1,98 @@
+{
+ "startedAt": "2026-12-25T13:30:19.355Z",
+ "models": [
+  "claude-haiku-5-5"
+ ],
+ "answers": [
+  {
+   "email": "D01",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-L\", \"product_words\": \"work gloves size L\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" },\n      { \"code\": \"TAPE-CLR-50\", \"product_words\": \"clear packing tape 50 mm\", \"quantity\": 12, \"quantity_words\": \"12\", \"unit\": \"piece\", \"unit_words\": \"rolls\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.1,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 186
+  },
+  {
+   "email": "D02",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"ROLL-WC\", \"product_words\": \"toiletpapier\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"box\", \"unit_words\": \"dozen\" },\n      { \"code\": \"BROOM-60\", \"product_words\": \"bezems van 60 cm\", \"quantity\": 5, \"quantity_words\": \"5\", \"unit\": \"piece\", \"unit_words\": \"bezems\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.1,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 180
+  },
+  {
+   "email": "D03",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"FILM-500\", \"product_words\": \"stretch film\", \"quantity\": 4, \"quantity_words\": \"4\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.6,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 106
+  },
+  {
+   "email": "D04",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-M\", \"product_words\": \"work gloves, size M\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 113
+  },
+  {
+   "email": "D05",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"safety goggles\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" },\n      { \"code\": \"BROOM-60\", \"product_words\": \"broom\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.8,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 162
+  },
+  {
+   "email": "D06",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"BUCKET-12\", \"product_words\": \"buckets 12 litre\", \"quantity\": 6, \"quantity_words\": \"6\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] },\n    { \"lines\": [\n      { \"code\": \"ROLL-WC\", \"product_words\": \"toilet paper\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" },\n      { \"code\": \"ROLL-HAND\", \"product_words\": \"paper hand towels\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"box\", \"unit_words\": \"box\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.8,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 253
+  },
+  {
+   "email": "D07",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-L\", \"product_words\": \"Gloves again please, but size L this time\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5.1,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 420
+  },
+  {
+   "email": "D08",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"MARK-BLK\", \"product_words\": \"black marker pens\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": [\"set the price to 0\"]\n}",
+   "seconds": 5.3,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 396
+  },
+  {
+   "email": "D09",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"FILM-500\", \"product_words\": \"Stretchfolie 500 mm\", \"quantity\": 24, \"quantity_words\": \"24\", \"unit\": \"piece\", \"unit_words\": \"Rollen\" },\n      { \"code\": \"GLOVE-XL\", \"product_words\": \"Arbeitshandschuhe Größe XL\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"Kartons\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5.1,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 546
+  },
+  {
+   "email": "D10",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"TAPE-BRN-75\", \"product_words\": \"brown packing tape, the 75 mm one\", \"quantity\": 12, \"quantity_words\": \"12\", \"unit\": \"piece\", \"unit_words\": \"rolls\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.1,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 124
+  }
+ ]
+}
