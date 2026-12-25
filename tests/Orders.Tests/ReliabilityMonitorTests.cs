@@ -116,6 +116,21 @@ public class ReliabilityMonitorTests(Infrastructure infra)
         Assert.Contains("Database unreadable", health.Description);
     }
 
+    [Fact]
+    public async Task The_metrics_have_no_value_while_the_numbers_are_unknown()
+    {
+        var clock = new ManualTime();
+        var meters = new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>();
+        var monitor = new ReliabilityMonitor(infra.Db, clock, NullLogger<ReliabilityMonitor>.Instance, meters);
+        var beforeFirstRead = ReadGauge(meters, "orders.dead_letters.open"); // -1 = no measurement
+
+        await monitor.RefreshAsync(default);
+        Assert.True(ReadGauge(meters, "orders.dead_letters.open") >= 0);
+        clock.Now += TimeSpan.FromSeconds(60); // nothing could be read since
+
+        Assert.Equal((-1L, -1L), (beforeFirstRead, ReadGauge(meters, "orders.dead_letters.open")));
+    }
+
     private sealed class ManualTime : TimeProvider
     {
         public DateTimeOffset Now = DateTimeOffset.UtcNow;
