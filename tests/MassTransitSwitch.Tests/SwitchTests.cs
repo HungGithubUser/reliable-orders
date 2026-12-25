@@ -121,6 +121,7 @@ public sealed class SwitchTests(ITestOutputHelper output) : SwitchTestBase(outpu
         await wolverine.StopAsync();
 
         Assert.Equal("(null) by wolverine x5, done by v8 x1", await HandledAsync());
+        Assert.DoesNotContain(Logs.Lines, line => line.StartsWith("Error") || line.StartsWith("Critical"));     // nothing reports the loss
         Assert.Equal((3, 0, 0, 1), await LeftAsync());
     }
 
@@ -155,6 +156,7 @@ public sealed class SwitchTests(ITestOutputHelper output) : SwitchTestBase(outpu
         var table = await PsqlAsync("select to_regclass('wolverine.wolverine_dead_letters') is not null;") == "t"
             ? int.Parse(await PsqlAsync("select count(*) from wolverine.wolverine_dead_letters;")) : 0;
         Assert.Equal((inTable, inQueue), (table, await QueueAsync(WolverineHost.DeadLetters)));
+        Assert.Equal(inQueue + 1, await AllQueuesAsync());     // and in no other queue, such as Wolverine's default dead-letter queue
         Assert.Equal((3, 0, 0, 1), await LeftAsync());     // the 1 in _error is the message that v8 left there
     }
 

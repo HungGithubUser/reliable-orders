@@ -139,10 +139,14 @@ public abstract class SwitchTestBase(ITestOutputHelper output) : IAsyncLifetime
     protected async Task<int> OutboxRowsAsync() => int.Parse(await PsqlAsync("""select count(*) from "OutboxMessage";"""));
 
     /// <summary>Messages in the queue: ready plus unacknowledged. 0 if the queue does not exist yet.</summary>
-    protected async Task<int> QueueAsync(string queue)
+    protected Task<int> QueueAsync(string queue) => MessagesAsync(name => name == queue);
+
+    protected Task<int> AllQueuesAsync() => MessagesAsync(_ => true);
+
+    async Task<int> MessagesAsync(Func<string, bool> inQueue)
     {
         var lines = await RabbitMqCtlAsync("list_queues", "--silent", "name", "messages_ready", "messages_unacknowledged");
-        return lines.Split('\n').Select(line => line.Trim().Split('\t')).Where(f => f[0] == queue).Sum(f => int.Parse(f[1]) + int.Parse(f[2]));
+        return lines.Split('\n').Select(line => line.Trim().Split('\t')).Where(f => f.Length == 3 && inQueue(f[0])).Sum(f => int.Parse(f[1]) + int.Parse(f[2]));
     }
 
     /// <summary>The delayed-exchange plugin reports its waiting messages on the exchange, not on a queue.</summary>
