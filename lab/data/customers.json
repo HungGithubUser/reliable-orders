@@ -1,0 +1,8 @@
+[
+  { "number": "100204", "email": "orders@bakery-lindens.example" },
+  { "number": "100317", "email": "inkoop@fietshal-noord.example" },
+  { "number": "100425", "email": "einkauf@tischlerei-am-see.example" },
+  { "number": "100533", "email": "office@greenfield-school.example" },
+  { "number": "100648", "email": "warehouse@pottery-and-sons.example" },
+  { "number": "100752", "email": "magazijn@bloemen-aan-zee.example" }
+]
