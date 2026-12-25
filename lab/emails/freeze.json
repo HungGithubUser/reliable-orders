@@ -1,0 +1,8 @@
+{
+  "frozenAtUtc": "2026-12-25T13:23:15Z",
+  "note": "Written before the first model run. Hashes are SHA-256 of the files with LF line endings.",
+  "files": {
+    "emails/test.json": "54f1cf7e6c5f62b41616ed8da6dc4a11caf19bfacf43fe04bb00af728154cfd1",
+    "emails/SCORING.md": "6aa6b190085e65e721407fba769784a1a520925b73927792445daf4688986b4d"
+  }
+}

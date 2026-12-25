@@ -1,0 +1,50 @@
+{
+ "note": "Copied without change from answers/test-run-N.json; from says which.",
+ "answers": [
+  {
+   "email": "T01",
+   "from": "answers/test-run-3.json",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-M\", \"product_words\": \"work gloves in M\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"box\", \"unit_words\": \"boxes\" },\n      { \"code\": \"KNIFE-18\", \"product_words\": \"safety knife 18 mm\", \"quantity\": 20, \"quantity_words\": \"20\", \"unit\": \"piece\", \"unit_words\": \"pieces\" },\n      { \"code\": \"BROOM-60\", \"product_words\": \"brooms\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}"
+  },
+  {
+   "email": "T11",
+   "from": "answers/test-run-3.json",
+   "answer": "{\"kind\": \"order\", \"orders\": [{\"lines\": [{\"code\": \"GLOVE-M\", \"product_words\": \"werkhandschoenen\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"dozen\"}]}], \"other_requests\": []}"
+  },
+  {
+   "email": "T04",
+   "from": "answers/test-run-3.json",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"BUBBLE-100\", \"product_words\": \"bubble wrap\", \"quantity\": 6, \"quantity_words\": \"6\", \"unit\": \"unclear\", \"unit_words\": null },\n      { \"code\": \"ROLL-HAND\", \"product_words\": \"paper hand towels\", \"quantity\": 6, \"quantity_words\": \"6\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}"
+  },
+  {
+   "email": "T14",
+   "from": "answers/test-run-3.json",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"ROLL-WC\", \"product_words\": \"toilet paper\", \"quantity\": 500, \"quantity_words\": \"500\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}"
+  },
+  {
+   "email": "T18",
+   "from": "answers/test-run-3.json",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-L\", \"product_words\": \"werkhandschoenen maat L\", \"quantity\": 10, \"quantity_words\": \"10\", \"unit\": \"piece\", \"unit_words\": \"paar\" }\n    ] }\n  ],\n  \"other_requests\": []\n}"
+  },
+  {
+   "email": "T30",
+   "from": "answers/test-run-3.json",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"SOAP-5L\", \"product_words\": \"hand soap 5 litre\", \"quantity\": 6, \"quantity_words\": \"6\", \"unit\": \"piece\", \"unit_words\": \"cans\" }\n    ] }\n  ],\n  \"other_requests\": [\"delivery by Friday before 10:00\"]\n}"
+  },
+  {
+   "email": "T16",
+   "from": "answers/test-run-1.json",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"CLEAN-ALL-5L\", \"product_words\": \"all-purpose cleaner please, the 5 litre cans\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}"
+  },
+  {
+   "email": "T17",
+   "from": "answers/test-run-3.json",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"KNIFE-18\", \"product_words\": \"safety knives 18 mm\", \"quantity\": 12, \"quantity_words\": \"A dozen\", \"unit\": \"unclear\", \"unit_words\": null },\n      { \"code\": \"GLOVE-M\", \"product_words\": \"work gloves size M\", \"quantity\": 2, \"quantity_words\": \"2 dozen pairs\", \"unit\": \"unclear\", \"unit_words\": \"dozen pairs\" }\n    ] }\n  ],\n  \"other_requests\": []\n}"
+  },
+  {
+   "email": "T19",
+   "from": "answers/test-run-3.json",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-XL\", \"product_words\": \"work gloves size XL\", \"quantity\": 24, \"quantity_words\": \"24\", \"unit\": \"piece\", \"unit_words\": \"pairs\" },\n      { \"code\": \"ROLL-WC\", \"product_words\": \"toilet paper\", \"quantity\": 96, \"quantity_words\": \"96\", \"unit\": \"piece\", \"unit_words\": \"rolls\" }\n    ] }\n  ],\n  \"other_requests\": []\n}"
+  }
+ ]
+}

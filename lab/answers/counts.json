@@ -1,0 +1,7 @@
+{
+  "columns": ["entered correctly", "given to a person", "entered wrongly", "lost"],
+  "develop.json": [6, 4, 0, 0],
+  "test-run-1.json": [9, 21, 0, 0],
+  "test-run-2.json": [9, 21, 0, 0],
+  "test-run-3.json": [10, 19, 1, 0]
+}
