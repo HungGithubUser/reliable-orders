@@ -59,6 +59,40 @@ public class ReliabilityTests(Infrastructure infra)
     }
 
     [Fact]
+    public async Task Rows_confirmed_before_a_failed_send_are_not_sent_again()
+    {
+        await DrainOutboxAsync();
+        var store = new EventStore(infra.Db);
+        var ids = Enumerable.Range(0, 6).Select(_ => Guid.NewGuid()).ToArray();
+        foreach (var id in ids) await store.AppendAsync(id, 0, [Placed(id)], default);
+
+        var publisher = new FakePublisher { FailWith = new InvalidOperationException("partition down"), FailOnly = ids[4] };
+        var relay = new OutboxRelay(infra.Db, publisher, NullLogger<OutboxRelay>.Instance);
+        for (var batch = 0; batch < 3; batch++)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => relay.PublishBatchAsync(100, default)); // so the relay still backs off
+
+        Assert.Equal(ids[..4], publisher.Published.Select(m => m.StreamId)); // each once, and nothing overtook the failed row
+        Assert.Equal(2, await infra.CountAsync("select count(*) from outbox where stream_id = any($1) and published_at is null", ids));
+        await DrainOutboxAsync();
+    }
+
+    [Fact]
+    public async Task A_normal_stop_does_not_undo_the_marks_of_messages_already_sent()
+    {
+        await DrainOutboxAsync();
+        var store = new EventStore(infra.Db);
+        var ids = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).ToArray();
+        foreach (var id in ids) await store.AppendAsync(id, 0, [Placed(id)], default);
+
+        using var stop = new CancellationTokenSource();
+        var publisher = new FakePublisher { OnPublish = m => { if (m.StreamId == ids[2]) stop.Cancel(); stop.Token.ThrowIfCancellationRequested(); } };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new OutboxRelay(infra.Db, publisher, NullLogger<OutboxRelay>.Instance).PublishBatchAsync(100, stop.Token));
+
+        Assert.Equal(1, await infra.CountAsync("select count(*) from outbox where stream_id = any($1) and published_at is null", ids));
+        await DrainOutboxAsync();
+    }
+
+    [Fact]
     public async Task Projector_applies_a_redelivered_message_only_once()
     {
         var projector = new OrderSummaryProjector(infra.Db);
@@ -101,11 +135,14 @@ public class ReliabilityTests(Infrastructure infra)
     private sealed class FakePublisher : IMessagePublisher
     {
         public Exception? FailWith { get; init; }
+        public Guid? FailOnly { get; init; } // null: every message
+        public Action<OutboxMessage>? OnPublish { get; init; }
         public List<OutboxMessage> Published { get; } = [];
 
         public Task PublishAsync(OutboxMessage message, CancellationToken ct)
         {
-            if (FailWith is not null) throw FailWith;
+            if (FailWith is not null && (FailOnly ?? message.StreamId) == message.StreamId) throw FailWith;
+            OnPublish?.Invoke(message);
             Published.Add(message);
             return Task.CompletedTask;
         }

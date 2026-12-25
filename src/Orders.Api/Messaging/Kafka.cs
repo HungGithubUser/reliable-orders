@@ -50,12 +50,14 @@ public interface IMessagePublisher
     Task PublishAsync(OutboxMessage message, CancellationToken ct);
 
     /// <summary>Publishes the batch in order and returns only when every message is confirmed; throws otherwise.
-    /// After a <see cref="MessageRejectedException"/>, every message before the rejected one is confirmed.</summary>
-    async Task PublishManyAsync(IReadOnlyList<OutboxMessage> batch, CancellationToken ct)
+    /// <paramref name="confirmed"/> receives the ids from the start of the batch up to the first failure, also when this throws.
+    /// After a <see cref="MessageRejectedException"/>, that is every message before the rejected one.</summary>
+    async Task PublishManyAsync(IReadOnlyList<OutboxMessage> batch, ICollection<Guid> confirmed, CancellationToken ct)
     {
         foreach (var message in batch)
         {
             await PublishAsync(message, ct);
+            confirmed.Add(message.Id);
         }
     }
 }
@@ -146,15 +148,14 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
     /// once the broker is back. The batch then fails and N is published again, after N+1. Only turn this on when the
     /// consumers can handle that (e.g. they check per-order versions), or the timeout is longer than any outage.
     /// </summary>
-    public async Task PublishManyAsync(IReadOnlyList<OutboxMessage> batch, CancellationToken ct)
+    public async Task PublishManyAsync(IReadOnlyList<OutboxMessage> batch, ICollection<Guid> confirmed, CancellationToken ct)
     {
         if (!_options.PipelinedPublish)
         {
-            foreach (var m in batch) await PublishAsync(m, ct);
+            await SendOneByOneAsync(batch);
             return;
         }
 
-        var confirmed = 0;
         try
         {
             await Guard(async () =>
@@ -170,7 +171,7 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
 
                 try { await Task.WhenAll(deliveries); }
                 catch { /* rethrown below */ }
-                confirmed = deliveries.TakeWhile(d => d.IsCompletedSuccessfully).Count();
+                foreach (var m in batch.Take(deliveries.TakeWhile(d => d.IsCompletedSuccessfully).Count())) confirmed.Add(m.Id);
 
                 // A refusal ends the producer, and messages of other partitions then fail with other errors, often earlier
                 // in the batch. So look for a refusal anywhere: as "just an outage" the batch would be repeated forever.
@@ -186,12 +187,21 @@ public sealed class KafkaPublisher : IMessagePublisher, IDisposable
             Rebuild();
             try
             {
-                foreach (var m in batch.Skip(confirmed)) await PublishAsync(m, ct);
+                await SendOneByOneAsync(batch.Skip(confirmed.Count).ToList());
             }
             catch (MessageRejectedException)
             {
                 Rebuild(); // the refusal ended this producer too; the next batch needs a working one
                 throw;
+            }
+        }
+
+        async Task SendOneByOneAsync(IEnumerable<OutboxMessage> messages)
+        {
+            foreach (var m in messages)
+            {
+                await PublishAsync(m, ct);
+                confirmed.Add(m.Id);
             }
         }
     }

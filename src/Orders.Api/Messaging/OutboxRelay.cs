@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Npgsql;
 
 namespace Orders.Api.Messaging;
@@ -153,38 +154,44 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
 
         if (batch.Count == 0) return 0;
 
-        // Publish in order; if any message fails, this throws and the whole batch stays unpublished
-        // (the transaction rolls back), so per-order ordering survives a broker outage.
-        // Messages that did reach Kafka are published again later: consumers deduplicate them.
+        // Publish in order and stop at the first failure, so per-order ordering survives a broker outage. The messages before
+        // it are marked as published: if they were rolled back too, every attempt would send them again for as long as the failure lasts.
+        // The rows behind it wait, also those of other partitions, and this throws, so that the relay backs off.
         // A message Kafka will never accept is different: waiting for it would stop every order for good. It is parked,
         // and the query above leaves out its order from then on, so that order keeps its sequence and the others flow.
-        var confirmed = batch.Select(m => m.Id).ToArray();
+        var confirmed = new List<Guid>(batch.Count);
         MessageRejectedException? rejected = null;
+        ExceptionDispatchInfo? failure = null;
         try
         {
-            await publisher.PublishManyAsync(batch, ct);
+            await publisher.PublishManyAsync(batch, confirmed, ct);
         }
         catch (MessageRejectedException ex)
         {
             rejected = ex;
-            confirmed = confirmed.TakeWhile(id => id != ex.MessageId).ToArray();
             log.LogError(ex, "Parking outbox row {MessageId}: Kafka will never accept it. Its order waits until the row is released", ex.MessageId);
         }
+        catch (Exception ex)
+        {
+            failure = ExceptionDispatchInfo.Capture(ex);
+        }
 
+        // No cancellation from here on: a normal stop must not undo the marks of messages that Kafka has.
         await using (var mark = new NpgsqlCommand("update outbox set published_at = now() where id = any($1)", conn, tx))
         {
             mark.Parameters.Add(new NpgsqlParameter { Value = confirmed });
-            await mark.ExecuteNonQueryAsync(ct);
+            await mark.ExecuteNonQueryAsync(CancellationToken.None);
         }
         if (rejected is not null)
         {
             await using var park = new NpgsqlCommand("update outbox set parked_at = now(), park_reason = $2 where id = $1", conn, tx);
             park.Parameters.Add(new NpgsqlParameter { Value = rejected.MessageId });
             park.Parameters.Add(new NpgsqlParameter { Value = rejected.Message });
-            await park.ExecuteNonQueryAsync(ct);
+            await park.ExecuteNonQueryAsync(CancellationToken.None);
         }
 
-        await tx.CommitAsync(ct);
+        await tx.CommitAsync(CancellationToken.None);
+        failure?.Throw();
         return batch.Count; // more than zero also when the first row was parked: the rows behind it can go now
     }
 }
