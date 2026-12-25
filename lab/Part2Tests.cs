@@ -34,8 +34,8 @@ public sealed partial class RecountTests
         Say("count query:\n" + await PsqlAsync(CountQuery));
         Say("total " + await SqlAsync("""select count(*) from "OutboxMessage" """) + ", rows with both ids or none: " +
             await SqlAsync("""select count(*) from "OutboxMessage" where ("OutboxId" is null) = ("InboxMessageId" is null)"""));
-        var read = await PsqlAsync(ReadQuery, "-tA", "-F", "\t");
-        Say("select, as psql shows it:\n" + string.Join('\n', (await PsqlAsync(ReadQuery)).Split('\n').Take(3)));
+        var read = await PsqlAsync(ReadQuery, "-tA", "-F", "\t", "-R", "\u001e");     // Body has line breaks
+        Say("select, as psql shows it:\n" + string.Join('\n', (await PsqlAsync(ReadQuery)).Split('\n').Take(34)));
         var rows = Rows(read);
         var stuck = rows.Select(r => r.Order).ToList();
         Say($"select: {rows.Count} rows, order ids that v8 handled: {await SqlAsync($"select count(distinct order_id) from handled where order_id in ({string.Join(",", stuck.Select(x => $"'{x}'"))})")}");
@@ -105,7 +105,7 @@ public sealed partial class RecountTests
         await ReportAsync($"shutdown timeout {shutdownSeconds}, SIGKILL after {killAfterSeconds}");
     }
 
-    static List<(Guid Id, Guid Order)> Rows(string tabbed) => tabbed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    static List<(Guid Id, Guid Order)> Rows(string tabbed) => tabbed.Split('\u001e', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Where(l => l.Split('\t').Length == 3 && l.Contains("OrderConfirmed"))
         .Select(l => l.Split('\t'))
         .Select(f => (Guid.Parse(f[0]), JsonDocument.Parse(f[2]).RootElement.GetProperty("message").GetProperty("orderId").GetGuid())).ToList();
