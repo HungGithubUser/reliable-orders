@@ -10,7 +10,7 @@ namespace Orders.Tests;
 /// Measures how fast the outbox relay drains a backlog into a real Kafka broker,
 /// awaiting each message (sequential) versus handing the producer the whole batch (pipelined).
 /// Opt-in, because it takes a while and the numbers depend on the machine:
-///   ORDERS_BENCH=1 dotnet test --filter "FullyQualifiedName~RelayThroughputBenchmark"
+///   ORDERS_BENCH=1 dotnet test tests/Orders.Tests -c Release --filter RelayThroughputBenchmark --logger "console;verbosity=detailed"
 /// </summary>
 [Collection(nameof(InfrastructureCollection))]
 public class RelayThroughputBenchmark(Infrastructure infra, ITestOutputHelper output)
