@@ -139,10 +139,10 @@ Each start brings the schema up to date ([`Schema`](src/Orders.Api/Infrastructur
 
 ```bash
 dotnet test tests/Orders.Tests   # this service: starts PostgreSQL and Kafka with Testcontainers
-dotnet test                      # all 17 test projects: also RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator
+dotnet test                      # all 18 test projects: also RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator
 ```
 
-In CI the 17 projects run as parallel jobs and add up to about an hour.
+In CI the 18 projects run as parallel jobs and add up to about an hour.
 
 The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker and a frozen database (`PauseAsync`), messages published twice, a payload that cannot be parsed, a message without headers, and a message whose statement always times out. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
 
@@ -206,6 +206,10 @@ Most test projects here back one or more posts that explain the result in plain 
 - [MassTransit poison messages on RabbitMQ: in-memory retry holds the consumer, redelivery multiplies handler calls, and without the delayed-exchange plugin the endpoint stalls](https://hunggithubuser.github.io/reliable-backend/blog/masstransit-poison-message-retry-redelivery-rabbitmq-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [RabbitMQ quorum queue delivery limit in .NET: 21 deliveries, then dropped, and the MassTransit messages it drops without an _error entry](https://hunggithubuser.github.io/reliable-backend/blog/rabbitmq-quorum-queue-delivery-limit-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 - [When an outbox publish fails: mark it done, stop, or retry and park (tested)](https://hunggithubuser.github.io/reliable-backend/blog/outbox-publish-failure-strategies-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
+### [MassTransitSwitch.Tests](tests/MassTransitSwitch.Tests)
+
+- A service moves from MassTransit 8.5.13 to Wolverine 7.4.3 on the same RabbitMQ queue and PostgreSQL database: waiting messages are handled once, unsent outbox rows and `_error` stay behind, and two settings decide whether messages are lost or the service starts. Also the safe order, a message scheduled by v8, and the way back to v8. Explained in [Leaving MassTransit v8: what happens to waiting messages](https://hunggithubuser.github.io/reliable-backend/blog/masstransit-dotnet-reliability-guide.html?utm_source=github&utm_campaign=readme-posts#v8)
 
 ### [Orders.Tests](tests/Orders.Tests)
 
