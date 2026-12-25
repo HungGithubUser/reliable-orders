@@ -223,14 +223,14 @@ public sealed class OrderEventsConsumer(
     /// <summary>Parks a message only while an earlier one of its order is still open. The row lock makes a replay that is
     /// resolving that one wait for this insert, and the other way round: without it, the replay could report the order
     /// done while this message is parked behind it, and nobody would replay it.</summary>
-    /// <returns>false if no earlier message is open any more, or this one is parked already.</returns>
+    /// <returns>false if no earlier message is open any more, or this one is parked or skipped already.</returns>
     private async Task<bool> ParkBehindOpenAsync(Guid messageId, string key, string type, string? payload, TopicPartitionOffset position, CancellationToken ct)
     {
-        await using var cmd = db.CreateCommand("""
+        await using var cmd = db.CreateCommand($"""
             insert into dead_letters (message_id, type, payload, error, entity_key, kafka_topic, kafka_partition, kafka_offset)
             select $1, $2, $3, $4, $5, $6, $7, $8
             from (select 1 from dead_letters where entity_key = $5 and resolved_at is null order by parked_seq limit 1 for update) still_open
-            on conflict do nothing
+            {OpenAgain}
             """);
         cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(type) });
@@ -245,10 +245,22 @@ public sealed class OrderEventsConsumer(
     // parked: the partition would wait for it forever.
     private static string Text(string? s) => (s ?? "").Replace('\0', '\uFFFD');
 
+    // A message can fail again after it was replayed: when the read model is rebuilt from the topic, for example. With "do nothing"
+    // its resolved row would stay closed, and the message would be lost without an open dead letter. A new parked_seq, because
+    // that is the arrival order. A skipped message stays skipped, unless the id now belongs to another message: see IdFromPosition.
+    private const string OpenAgain = """
+        on conflict (message_id) do update
+        set type = excluded.type, payload = excluded.payload, error = excluded.error, failed_at = now(), entity_key = excluded.entity_key,
+            kafka_topic = excluded.kafka_topic, kafka_partition = excluded.kafka_partition, kafka_offset = excluded.kafka_offset,
+            parked_seq = default, resolved_at = null, resolution = null
+        where dead_letters.resolved_at is not null
+          and (dead_letters.resolution is distinct from 'skipped' or dead_letters.payload <> excluded.payload)
+        """;
+
     private async Task DeadLetterAsync(Guid messageId, string? key, string type, string? payload, string error, TopicPartitionOffset position, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand(
-            "insert into dead_letters (message_id, type, payload, error, entity_key, kafka_topic, kafka_partition, kafka_offset) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing");
+            $"insert into dead_letters (message_id, type, payload, error, entity_key, kafka_topic, kafka_partition, kafka_offset) values ($1, $2, $3, $4, $5, $6, $7, $8) {OpenAgain}");
         cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(type) });
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(payload) });
