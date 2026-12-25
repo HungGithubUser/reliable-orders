@@ -1,0 +1,49 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1]
+    defaults:
+      run:
+        working-directory: lab
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install
+        run: |
+          (cd ts && npm install --no-audit --no-fund --ignore-scripts && npm ls)
+          (cd dotnet && dotnet publish -c Release -o out -v q --nologo && dotnet list package --include-transitive | grep -E 'Agents.AI|Extensions.AI|OpenAI')
+          pip install -q uv
+          for p in "langchain langchain==1.7.1 langgraph==1.3.6 langchain-openai==1.8.11" "pydanticai pydantic-ai-slim[openai]==2.84.0" "openaiagents openai-agents==0.30.0" "crewai crewai==1.15.54"; do
+            set -- $p; v=$1; shift; uv venv -q python/venv-$v; uv pip install -q --python python/venv-$v "$@" httpx
+            echo "VERSIONS $v"; uv pip list -q --python python/venv-$v | grep -iE '^(langchain|langgraph|pydantic|openai|crewai|httpx|httpcore|litellm)'
+          done
+          node --version; dotnet --version; python --version
+      - name: Test
+        env:
+          N: '4'
+          M: ${{ matrix.run }}
+          FAULTS: 'ok lost1 slow1 throw1 throwall throwkey'
+          CREWAI_DISABLE_TELEMETRY: 'true'
+          CREWAI_TRACING_ENABLED: 'false'
+          OTEL_SDK_DISABLED: 'true'
+        run: bash all.sh

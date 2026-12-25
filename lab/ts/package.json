@@ -1,0 +1,1 @@
+{ "name": "lab", "private": true, "type": "module", "dependencies": { "ai": "7.1.20", "@ai-sdk/openai": "4.0.144", "zod": "4.1.8" } }
