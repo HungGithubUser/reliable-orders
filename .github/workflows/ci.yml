@@ -37,6 +37,10 @@ jobs:
         include:
           - { project: MassTransitSwitch.Tests, run: 2 }
           - { project: MassTransitSwitch.Tests, run: 3 }
+          - { project: MassTransitOutbox.Tests, run: 2 }
+          - { project: MassTransitOutbox.Tests, run: 3 }
+          - { project: MassTransitOutbox.Tests, run: 4 }
+          - { project: MassTransitOutbox.Tests, run: 5 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
