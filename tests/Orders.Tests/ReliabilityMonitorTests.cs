@@ -159,6 +159,43 @@ public class ReliabilityMonitorTests(Infrastructure infra)
         Assert.True(check.GetProperty("data").TryGetProperty("outbox_unpublished", out _));
     }
 
+    /// <summary>PostgreSQL still answers every query, but refuses all writes: a managed server whose disk is almost full, or a standby.</summary>
+    [Fact]
+    public async Task A_read_only_database_makes_readiness_503()
+    {
+        var name = $"read_only_{Guid.NewGuid():N}"; // a database of its own: the other tests keep writing to theirs
+        await infra.ExecuteAsync($"create database {name}");
+        var kafka = infra.NewKafkaOptions();
+        await using (var app = new WebApplicationFactory<Program>().WithWebHostBuilder(web =>
+        {
+            web.UseSetting("ConnectionStrings:Postgres", new NpgsqlConnectionStringBuilder(infra.PostgresConnectionString) { Database = name }.ConnectionString);
+            web.UseSetting("Kafka:BootstrapServers", kafka.BootstrapServers);
+            web.UseSetting("Kafka:Topic", kafka.Topic);
+            web.UseSetting("Kafka:ConsumerGroup", kafka.ConsumerGroup);
+        }))
+        {
+            var http = app.CreateClient();
+            var monitor = app.Services.GetRequiredService<ReliabilityMonitor>();
+            Assert.Equal(HttpStatusCode.Accepted, await PlaceOrderAsync());
+            await monitor.RefreshAsync(default);
+            Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/health/ready")).StatusCode);
+
+            await infra.ExecuteAsync($"alter database {name} set default_transaction_read_only = on");
+            app.Services.GetRequiredService<NpgsqlDataSource>().Clear(); // the setting applies to new connections
+            Assert.Equal(HttpStatusCode.InternalServerError, await PlaceOrderAsync());
+            await monitor.RefreshAsync(default);
+
+            var ready = await http.GetAsync("/health/ready");
+            var body = await ready.Content.ReadAsStringAsync();
+            Assert.True(ready.StatusCode == HttpStatusCode.ServiceUnavailable, $"Every order fails, but readiness says {(int)ready.StatusCode}: {body}");
+            Assert.Contains("read-only", body);
+
+            async Task<HttpStatusCode> PlaceOrderAsync() =>
+                (await http.PutAsJsonAsync($"/orders/{Guid.NewGuid()}", new { customerId = "c-1", amount = 10m })).StatusCode;
+        }
+        await infra.ExecuteAsync($"drop database {name} with (force)");
+    }
+
     private static long ReadGauge(IMeterFactory meters, string name)
     {
         long read = -1;

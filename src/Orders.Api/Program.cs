@@ -96,7 +96,7 @@ app.MapPost("/admin/dead-letters/messages/{messageId:guid}/skip", async (Guid me
     await replayer.SkipAsync(messageId, ct) ? Results.NoContent() : Results.NotFound());
 
 // Liveness only says the process runs: restarting pods does not fix a database or broker outage.
-// Readiness reports the messaging numbers: 503 when the database cannot be read, 200 with "Degraded" when events are late or
+// Readiness reports the messaging numbers: 503 when the database cannot be read or is read-only, 200 with "Degraded" when events are late or
 // stopped leaving the service, parked rows or dead letters wait, or the consumer is stuck. Scrape the same numbers as metrics from the "Orders.Reliability" meter.
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions

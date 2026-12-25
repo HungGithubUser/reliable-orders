@@ -28,7 +28,7 @@ public sealed class ReliabilityMonitorOptions
 public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
 {
     public const string MeterName = "Orders.Reliability";
-    public sealed record Snapshot(long Unpublished, TimeSpan OldestUnpublishedAge, long Parked, long OpenDeadLetters, DateTimeOffset ReadAt);
+    public sealed record Snapshot(long Unpublished, TimeSpan OldestUnpublishedAge, long Parked, long OpenDeadLetters, bool ReadOnly, DateTimeOffset ReadAt);
 
     private readonly NpgsqlDataSource _db;
     private readonly ReliabilityMonitorOptions _options;
@@ -79,11 +79,12 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
             select (select count(*) from waiting),
                    (select coalesce(extract(epoch from now() - min(created_at)), 0) from waiting),
                    (select count(*) from outbox where parked_at is not null and published_at is null),
-                   (select count(*) from dead_letters where resolved_at is null)
+                   (select count(*) from dead_letters where resolved_at is null),
+                   current_setting('transaction_read_only')::boolean -- also on when this is a standby
             """);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         await r.ReadAsync(ct);
-        _snapshot = new Snapshot(r.GetInt64(0), TimeSpan.FromSeconds((double)r.GetDecimal(1)), r.GetInt64(2), r.GetInt64(3), _time.GetUtcNow());
+        _snapshot = new Snapshot(r.GetInt64(0), TimeSpan.FromSeconds((double)r.GetDecimal(1)), r.GetInt64(2), r.GetInt64(3), r.GetBoolean(4), _time.GetUtcNow());
     }
 
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
@@ -98,6 +99,9 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
             ["outbox_parked"] = s.Parked,
             ["dead_letters_open"] = s.OpenDeadLetters,
         };
+        // Checked first: no new outbox row can be written, so the numbers above may look healthy while every order fails.
+        if (s.ReadOnly)
+            return Task.FromResult(HealthCheckResult.Unhealthy("The database is read-only: no order can be saved", data: data));
         if (s.OldestUnpublishedAge > _options.OutboxAgeStuck)
             return Task.FromResult(HealthCheckResult.Degraded($"Events are not leaving the service: the oldest unpublished outbox row is {s.OldestUnpublishedAge.TotalMinutes:F0} min old", data: data));
 
