@@ -36,10 +36,11 @@ public static class Program
 
 public sealed record WorkerSettings(string Bootstrap, string Topic, string Group, string Mode, bool Close, int HandlerSeconds);
 
+/// <summary>Every line starts with the time it was written: the test can read it seconds later on a busy machine.</summary>
 public static class Out
 {
     private static readonly object Gate = new();
-    public static void Line(string text) { lock (Gate) Console.Out.WriteLine(text); }
+    public static void Line(string text) { lock (Gate) Console.Out.WriteLine($"{System.Diagnostics.Stopwatch.GetTimestamp()} {text}"); }
 }
 
 /// <summary>
