@@ -35,6 +35,8 @@ namespace Orders.Api.Messaging;
 /// Failures: the handler owns retries and dead-lettering. An exception that escapes it stops the consumer; the failed
 /// message stays uncommitted and no later message of that key runs. To start again, create a new KeyedParallelConsumer: this one
 /// remembers the failure, and RunAsync would throw it again at once.
+/// A topic that does not exist yet, a missing right and an exceeded max.poll.interval.ms are logged, and the consumer goes on: the
+/// client recovers from them. Any other error from Consume stops it too, because going on could skip a message.
 /// </summary>
 public sealed class KeyedParallelConsumer(
     ConsumerConfig config,
@@ -114,7 +116,7 @@ public sealed class KeyedParallelConsumer(
                     }
                     consumer.Pause(consumer.Assignment); // each time, because a rebalance may have added a partition
                     paused = true;
-                    if (consumer.Consume(TimeSpan.Zero) is { IsPartitionEOF: false } early) // from a partition added in this very call
+                    if (Poll(consumer, TimeSpan.Zero) is { IsPartitionEOF: false } early) // from a partition added in this very call
                     {
                         _slots.Wait(ct); // very rare. Until a slot comes free this thread does not poll, whatever pauseAfter is
                         Dispatch(early, ct);
@@ -129,7 +131,7 @@ public sealed class KeyedParallelConsumer(
                     paused = false;
                 }
 
-                var result = consumer.Consume(TimeSpan.FromMilliseconds(100));
+                var result = Poll(consumer, TimeSpan.FromMilliseconds(100));
                 if (result is null || result.IsPartitionEOF) _slots.Release();
                 else Dispatch(result, ct);
 
@@ -162,6 +164,20 @@ public sealed class KeyedParallelConsumer(
             }
             // Close has no time limit. If the broker does not answer, it can take minutes; the host's shutdown timeout must end the process.
             consumer.Close(); // the revoke handler runs, but the time to wait is used up or nothing is running; then the client commits and leaves the group
+        }
+    }
+
+    private ConsumeResult<string, string>? Poll(IConsumer<string, string> consumer, TimeSpan timeout)
+    {
+        try
+        {
+            return consumer.Consume(timeout);
+        }
+        catch (ConsumeException ex) when (ex.Error.Code is ErrorCode.UnknownTopicOrPart or ErrorCode.TopicAuthorizationFailed
+            or ErrorCode.GroupAuthorizationFailed or ErrorCode.Local_MaxPollExceeded)
+        {
+            log?.LogError(ex, "Kafka refused to deliver messages; trying again");
+            return null;
         }
     }
 
