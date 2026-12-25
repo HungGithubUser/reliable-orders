@@ -1,0 +1,50 @@
+services:
+  app:
+    build: .
+    init: true
+    environment:
+      DATABASE_URL: postgres://postgres:local-only@db/postgres
+      SHOPIFY_CLIENT_SECRET: local-demo-secret
+      PRINT_API_URL: http://stand-in:4000
+      PRINT_API_KEY: local
+      PRINT_API_SECRET: local
+      CONTACT_EMAIL: owner@example.com
+      NOTICE_URL: http://stand-in:4000/notices
+      WATCH_MS: 2000 # for the demo; normally every 10 minutes
+    healthcheck:
+      test: node -e "fetch('http://127.0.0.1:3000/').catch(() => process.exit(1))"
+      interval: 1s
+      retries: 60
+    depends_on:
+      db: { condition: service_healthy }
+      stand-in: { condition: service_started }
+
+  # Plays the printing company and the owner's inbox. It is not Lulu.
+  stand-in:
+    build: .
+    init: true
+    command: node stand-in/run.ts
+
+  db: &postgres
+    image: postgres:18.7-alpine3.25
+    environment:
+      POSTGRES_PASSWORD: local-only
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 1s
+      retries: 60
+
+  test:
+    profiles: [test]
+    build: .
+    init: true
+    command: npm test --silent
+    environment:
+      DATABASE_URL: postgres://postgres:local-only@test-db/postgres
+    depends_on:
+      test-db: { condition: service_healthy }
+
+  # A separate database, so the tests never touch the orders of "app".
+  test-db:
+    <<: *postgres
+    profiles: [test]

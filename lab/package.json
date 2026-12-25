@@ -1,0 +1,18 @@
+{
+  "name": "shop-order-sample",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "tsc && node --test --test-concurrency=1 --test-reporter=spec test/orders.test.ts",
+    "prove": "node test/without-protection.ts"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "typescript": "7.1.2"
+  }
+}

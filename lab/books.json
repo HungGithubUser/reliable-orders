@@ -1,0 +1,14 @@
+{
+  "BOOK-DINO": {
+    "title": "Dinosaur colouring book",
+    "pod_package_id": "0600X0900.BW.STD.PB.060UW444.MXX",
+    "cover": "https://files.example.com/dino-cover.pdf",
+    "interior": "https://files.example.com/dino-inside.pdf"
+  },
+  "BOOK-BROKEN": {
+    "title": "Book with a broken PDF, for the demo",
+    "pod_package_id": "0600X0900.BW.STD.PB.060UW444.MXX",
+    "cover": "https://files.example.com/broken-cover.pdf",
+    "interior": "https://files.example.com/broken-inside.pdf"
+  }
+}

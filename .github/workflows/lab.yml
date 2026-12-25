@@ -1,0 +1,30 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [suite 1, suite 2, suite 3, prove, demo, new tests on the code before]
+    defaults:
+      run:
+        working-directory: lab
+    steps:
+      - uses: actions/checkout@v4
+      - if: startsWith(matrix.part, 'suite')
+        run: docker compose run --rm --build test
+      - if: matrix.part == 'prove'
+        run: docker compose run --rm --build test npm run prove
+      - if: matrix.part == 'demo'
+        run: docker compose up -d --build --wait && docker compose exec -T app node demo/send-order.ts
+      - if: startsWith(matrix.part, 'new tests')
+        run: |
+          rm -r src && cp -r ../before/src src
+          if docker compose run --rm --build test node --test --test-reporter=spec "--test-name-pattern=^(a report that is turned away|the company goes)" test/orders.test.ts; then echo "PASSED, but must fail"; exit 1; fi
