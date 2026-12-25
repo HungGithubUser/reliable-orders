@@ -56,12 +56,16 @@ public class ProducerFatalErrorTests(Infrastructure infra)
             Guid[] orders = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
             var expected = orders.ToDictionary(o => o, _ => new List<Guid>());
             var failedBefore = log.Failures.Count;
+            IProducer<string, string>? broken = null;
             for (var round = 1; log.Failures.Count == failedBefore; round++) // until the error really hit a batch
             {
                 Assert.True(round <= 20, "The error never arrived during a batch");
                 foreach (var o in orders) expected[o].AddRange(await InsertAsync(o, 300));
                 await Task.Delay(Random.Shared.Next(5, 60));
-                RaiseFatalError(ProducerOf(publisher));
+                // An error between two batches: wait until the relay has replaced that producer, or this hits a disposed one.
+                Assert.True(SpinWait.SpinUntil(() => !ReferenceEquals(ProducerOf(publisher), broken), TimeSpan.FromSeconds(20)), "The producer was not replaced");
+                broken = ProducerOf(publisher);
+                RaiseFatalError(broken);
                 await WaitUntilAllPublishedAsync(log);
             }
 
