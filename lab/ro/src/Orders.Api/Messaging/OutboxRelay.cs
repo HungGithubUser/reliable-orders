@@ -1,0 +1,161 @@
+using Npgsql;
+
+namespace Orders.Api.Messaging;
+
+/// <summary>
+/// Moves committed outbox rows to the broker. Delivery is at-least-once:
+/// if the process dies after publishing but before marking the rows, they are published again.
+/// That is why every consumer must be idempotent (see OrderSummaryProjector).
+/// </summary>
+public sealed class OutboxRelayOptions
+{
+    /// <summary>LISTEN for the outbox trigger's NOTIFY while idle, so new rows are published within milliseconds.</summary>
+    public bool ListenForNotifications { get; set; } = true;
+
+    /// <summary>How long to wait when idle. With notifications this is only the fallback (a lost notification, a
+    /// reconnect); without them it is the polling interval, and so the typical latency.</summary>
+    public TimeSpan? IdleWait { get; set; }
+}
+
+public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher, ILogger<OutboxRelay> log, OutboxRelayOptions? options = null) : BackgroundService
+{
+    private readonly OutboxRelayOptions _options = options ?? new OutboxRelayOptions();
+    private NpgsqlConnection? _listener;
+
+    public const int BatchSize = 100;
+    private const long RelayLockKey = 0x6F7574626F78; // "outbox"
+    private const int ListenerKeepAliveSeconds = 2; // must be shorter than the idle wait: Npgsql sends none during a shorter wait
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        var idle = _options.IdleWait ?? (_options.ListenForNotifications ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(200));
+        var delay = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            if (_options.ListenForNotifications) await ListenAsync(ct); // before the first poll, so no commit falls in between
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var published = await PublishBatchAsync(BatchSize, ct);
+                    delay = TimeSpan.FromMilliseconds(200);
+                    if (published > 0) continue; // drain quickly while there is a backlog
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    log.LogWarning(ex, "Outbox relay failed, retrying in {Delay}", delay);
+                    await Task.Delay(delay, ct); // back off while the broker is down; notifications must not cut this short
+                    delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 10_000));
+                    continue;
+                }
+
+                await WaitForWorkAsync(idle, ct);
+            }
+        }
+        finally
+        {
+            if (_listener is not null) await _listener.DisposeAsync();
+        }
+    }
+
+    private async Task ListenAsync(CancellationToken ct)
+    {
+        try
+        {
+            // A firewall can drop an idle connection without telling either side; only a keepalive notices that.
+            // Not pooled: this one connection stays open as long as the relay runs.
+            await using var template = db.CreateConnection();
+            _listener = await template.CloneWithAsync(new NpgsqlConnectionStringBuilder(db.ConnectionString)
+            {
+                KeepAlive = ListenerKeepAliveSeconds,
+                Pooling = false,
+            }.ConnectionString, ct); // the clone keeps the data source's password
+            await _listener.OpenAsync(ct);
+            await using var listen = new NpgsqlCommand("listen outbox", _listener);
+            await listen.ExecuteNonQueryAsync(ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Could not LISTEN for outbox notifications; polling until the next attempt");
+            if (_listener is not null) await _listener.DisposeAsync();
+            _listener = null;
+        }
+    }
+
+    /// <summary>Returns when a notification arrives or the idle wait is over, whichever is first. Notifications that
+    /// arrived while a batch was being published are already queued on the connection, so none is missed.</summary>
+    private async Task WaitForWorkAsync(TimeSpan idle, CancellationToken ct)
+    {
+        if (!_options.ListenForNotifications)
+        {
+            await Task.Delay(idle, ct);
+            return;
+        }
+        if (_listener is null) // reconnect after a dropped connection
+        {
+            await ListenAsync(ct);
+            if (_listener is null) await Task.Delay(idle, ct);
+            return; // poll before waiting: a row that committed before LISTEN took effect sent no notification here
+        }
+        try
+        {
+            await _listener.WaitAsync(idle, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Outbox notification connection lost; reconnecting");
+            await _listener.DisposeAsync();
+            _listener = null;
+        }
+    }
+
+    public async Task<int> PublishBatchAsync(int batchSize, CancellationToken ct)
+    {
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+
+        // Every API replica runs a relay, but only one may publish at a time: if two did, replica B could
+        // publish OrderPaid while replica A is still publishing OrderPlaced for the same order.
+        // The advisory lock is held until this transaction ends; a replica that does not get it skips the batch.
+        await using (var lockCmd = new NpgsqlCommand("select pg_try_advisory_xact_lock($1)", conn, tx))
+        {
+            lockCmd.Parameters.Add(new NpgsqlParameter { Value = RelayLockKey });
+            if (!(bool)(await lockCmd.ExecuteScalarAsync(ct))!) return 0;
+        }
+
+        // FOR UPDATE SKIP LOCKED stays as a second line of defence: rows are never published twice concurrently.
+        var batch = new List<OutboxMessage>();
+        await using (var select = new NpgsqlCommand("""
+            select id, stream_id, type, payload::text
+            from outbox
+            where published_at is null
+            order by seq
+            limit $1
+            for update skip locked
+            """, conn, tx))
+        {
+            select.Parameters.Add(new NpgsqlParameter { Value = batchSize });
+            await using var reader = await select.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                batch.Add(new OutboxMessage(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3)));
+            }
+        }
+
+        if (batch.Count == 0) return 0;
+
+        // Publish in order; if any message fails, this throws and the whole batch stays unpublished
+        // (the transaction rolls back), so per-order ordering survives a broker outage.
+        // Messages that did reach Kafka are published again later: consumers deduplicate them.
+        await publisher.PublishManyAsync(batch, ct);
+
+        await using (var mark = new NpgsqlCommand("update outbox set published_at = now() where id = any($1)", conn, tx))
+        {
+            mark.Parameters.Add(new NpgsqlParameter { Value = batch.Select(m => m.Id).ToArray() });
+            await mark.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+        return batch.Count;
+    }
+}
