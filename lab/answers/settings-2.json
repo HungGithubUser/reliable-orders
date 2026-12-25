@@ -1,0 +1,15 @@
+{
+  "fixedAtUtc": "2026-12-25T15:10:39Z",
+  "note": "The repair as it was before the first model call with the second set of emails.",
+  "model": "claude-haiku-5-5",
+  "tool": "Claude Code 2.1.358, claude -p, effort low, no tools, own system prompt",
+  "files": {
+    "src/Worker/Checks.cs": "a6796bba90ad5bb4b271f9aa00330d32aacad90c21a046c4c21b128f811ec015",
+    "src/Worker/Choices.cs": "1af396e9fcdffa544af73791ce0ff32ecdd9c664f71c16092c0de45e4232b714",
+    "src/Worker/Words.cs": "fac2f0963c1945637250c34c0f73d60a317c0dea4ce87529a9b0b3a4e4310e82",
+    "src/Worker/Model.cs": "18f42cde146d07baea5a6f804e41ba0c9f8b284f4ec6cac7565742a460426054",
+    "data/choices.json": "09dcba7d9a7e9046cd0183a539175c0bfff5791fca854d36acbe27d86d9b9457",
+    "model/prompt.txt": "25a166bdaaf434752538b6a546b0918bc41628e1d5bfb8cb1da709eb60b589c9",
+    "model/ask-model.sh": "4092b331ab2da4c28795eca0a34d4fa49450e8c859310dcfda09b827dbf16353"
+  }
+}

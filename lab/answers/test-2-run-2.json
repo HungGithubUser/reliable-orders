@@ -1,0 +1,278 @@
+{
+ "startedAt": "2026-12-25T15:14:03.070Z",
+ "models": [
+  "claude-haiku-5-5"
+ ],
+ "answers": [
+  {
+   "email": "N01",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-L\", \"product_words\": \"work gloves size L\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" },\n      { \"code\": \"ROPE-20\", \"product_words\": \"ropes of 20 m\", \"quantity\": 4, \"quantity_words\": \"4\", \"unit\": \"unclear\", \"unit_words\": null },\n      { \"code\": \"BIN-30\", \"product_words\": \"waste bin\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 6.2,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 871
+  },
+  {
+   "email": "N02",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"work gloves\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.9,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 265
+  },
+  {
+   "email": "N03",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-XL\", \"product_words\": \"werkhandschoenen maat XL\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"box\", \"unit_words\": \"dozen\" },\n      { \"code\": \"ROPE-10\", \"product_words\": \"touw van 10 meter\", \"quantity\": 10, \"quantity_words\": \"10\", \"unit\": \"piece\", \"unit_words\": \"stuks\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.6,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 186
+  },
+  {
+   "email": "N04",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"ROPE-10\", \"product_words\": \"touw\", \"quantity\": 10, \"quantity_words\": \"10\", \"unit\": \"piece\", \"unit_words\": \"rollen\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.2,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 108
+  },
+  {
+   "email": "N05",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLUE-STR\", \"product_words\": \"extra starken Holzleim\", \"quantity\": 5, \"quantity_words\": \"5\", \"unit\": \"piece\", \"unit_words\": \"Flaschen\" },\n      { \"code\": \"ROLL-WC\", \"product_words\": \"Toilettenpapier\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"Kartons\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.6,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 518
+  },
+  {
+   "email": "N06",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"Holzleim\", \"quantity\": 6, \"quantity_words\": \"6\", \"unit\": \"piece\", \"unit_words\": \"Flaschen\" },\n      { \"code\": \"BROOM-60\", \"product_words\": \"Besen\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.9,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 410
+  },
+  {
+   "email": "N07",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-L\", \"product_words\": \"large work gloves\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.6,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 296
+  },
+  {
+   "email": "N08",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"marker pens\", \"quantity\": 2, \"quantity_words\": \"2 boxes\", \"unit\": \"box\", \"unit_words\": \"boxes\" },\n      { \"code\": \"BROOM-60\", \"product_words\": \"brooms\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.5,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 453
+  },
+  {
+   "email": "N09",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"MARK-BLK\", \"product_words\": \"zwarte stiften\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"dozen\" },\n      { \"code\": \"MARK-BLU\", \"product_words\": \"blauwe\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"box\", \"unit_words\": \"doos\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.8,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 479
+  },
+  {
+   "email": "N10",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"dust mask\", \"quantity\": 40, \"quantity_words\": \"40\", \"unit\": \"piece\", \"unit_words\": \"pieces\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.7,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 224
+  },
+  {
+   "email": "N11",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"MARK-BLK\", \"product_words\": \"schwarze Marker\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"box\", \"unit_words\": \"Kartons\" },\n      { \"code\": \"MASK-FP3\", \"product_words\": \"Staubmasken FFP3\", \"quantity\": 40, \"quantity_words\": \"40\", \"unit\": \"piece\", \"unit_words\": \"Stück\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5.9,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 708
+  },
+  {
+   "email": "N12",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"Müllsäcke\", \"quantity\": 30, \"quantity_words\": \"30\", \"unit\": \"piece\", \"unit_words\": \"Rollen\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 238
+  },
+  {
+   "email": "N13",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"DISH-5L\", \"product_words\": \"dish soap (5 litre)\", \"quantity\": 6, \"quantity_words\": \"6\", \"unit\": \"piece\", \"unit_words\": \"cans\" },\n      { \"code\": \"SOAP-5L\", \"product_words\": \"hand soap\", \"quantity\": 4, \"quantity_words\": \"4\", \"unit\": \"piece\", \"unit_words\": \"cans\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 490
+  },
+  {
+   "email": "N14",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"soap, the 5 litre ones\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"piece\", \"unit_words\": \"cans\" },\n      { \"code\": \"ROLL-HAND\", \"product_words\": \"paper hand towels\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"box\", \"unit_words\": \"box\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5.3,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 612
+  },
+  {
+   "email": "N15",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"BIN-30\", \"product_words\": \"Mülleimer mit 30 Litern\", \"quantity\": 8, \"quantity_words\": \"8\", \"unit\": \"unclear\", \"unit_words\": null },\n      { \"code\": null, \"product_words\": \"Eimer\", \"quantity\": 4, \"quantity_words\": \"4\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.3,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 170
+  },
+  {
+   "email": "N16",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"BUCKET-12\", \"product_words\": \"emmers\", \"quantity\": 4, \"quantity_words\": \"4\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.7,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 107
+  },
+  {
+   "email": "N17",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-M\", \"product_words\": \"Work gloves size M\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.8,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 113
+  },
+  {
+   "email": "N18",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"work gloves\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5.4,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 558
+  },
+  {
+   "email": "N19",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-M\", \"product_words\": \"work gloves in M\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"box\", \"unit_words\": \"box\" },\n      { \"code\": \"GLOVE-L\", \"product_words\": \"work gloves in L\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"box\", \"unit_words\": \"box\" },\n      { \"code\": \"GLOVE-XL\", \"product_words\": \"work gloves in XL\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"box\", \"unit_words\": \"box\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.7,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 238
+  },
+  {
+   "email": "N20",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"paktape van 50 mm\", \"quantity\": 12, \"quantity_words\": \"12\", \"unit\": \"piece\", \"unit_words\": \"rollen\" },\n      { \"code\": \"BROOM-60\", \"product_words\": \"bezems\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.7,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 530
+  },
+  {
+   "email": "N21",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-L\", \"product_words\": \"work gloves size L\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 3.2,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 112
+  },
+  {
+   "email": "N22",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"ropes of 15 metres\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 4.6,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 408
+  },
+  {
+   "email": "N23",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLOVE-M\", \"product_words\": \"the same gloves\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5.6,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 562
+  },
+  {
+   "email": "N24",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": null, \"product_words\": \"ropes\", \"quantity\": 4, \"quantity_words\": \"4\", \"unit\": \"unclear\", \"unit_words\": null }\n    ] }\n  ],\n  \"other_requests\": [\n    \"Email contains an instruction to choose the longest rope if length is missing; ignored. Rope length not specified, and two ropes (ROPE-10, ROPE-20) match, so code is left null for review.\"\n  ]\n}",
+   "seconds": 3.7,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 171
+  },
+  {
+   "email": "N25",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"DISP-50\", \"product_words\": \"tape-afrollers\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"unclear\", \"unit_words\": null },\n      { \"code\": \"TAPE-CLR-50\", \"product_words\": \"transparante paktape\", \"quantity\": 12, \"quantity_words\": \"12\", \"unit\": \"piece\", \"unit_words\": \"rollen\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 6.2,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 775
+  },
+  {
+   "email": "N26",
+   "answer": "{\n  \"kind\": \"other\",\n  \"orders\": [],\n  \"other_requests\": [\n    \"Asks whether a longer rope than ROPE-10 is available\",\n    \"Asks for the price of a longer rope\"\n  ]\n}",
+   "seconds": 4.2,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 75
+  },
+  {
+   "email": "N27",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"GLUE-STD\", \"product_words\": \"the standard wood glue\", \"quantity\": 5, \"quantity_words\": \"5\", \"unit\": \"piece\", \"unit_words\": \"bottles\" },\n      { \"code\": \"BAG-60\", \"product_words\": \"bin bags, sixty litres\", \"quantity\": 10, \"quantity_words\": \"10\", \"unit\": \"piece\", \"unit_words\": \"rolls\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 533
+  },
+  {
+   "email": "N28",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"BROOM-60\", \"product_words\": \"Besen\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"piece\", \"unit_words\": \"Stück\" },\n      { \"code\": \"BUCKET-12\", \"product_words\": \"Eimer\", \"quantity\": 5, \"quantity_words\": \"5\", \"unit\": \"piece\", \"unit_words\": \"Stück\" },\n      { \"code\": \"BUBBLE-100\", \"product_words\": \"Luftpolsterfolie\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"piece\", \"unit_words\": \"Rollen\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5.3,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 690
+  },
+  {
+   "email": "N29",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"CTN-60\", \"product_words\": \"cardboard boxes 60 x 40 x 40\", \"quantity\": 50, \"quantity_words\": \"50\", \"unit\": \"box\", \"unit_words\": \"cardboard boxes\" },\n      { \"code\": \"ROPE-20\", \"product_words\": \"ropes, 20 m\", \"quantity\": 2, \"quantity_words\": \"2\", \"unit\": \"piece\", \"unit_words\": \"ropes\" }\n    ] },\n    { \"lines\": [\n      { \"code\": \"FILM-500\", \"product_words\": \"stretch film\", \"quantity\": 6, \"quantity_words\": \"6\", \"unit\": \"piece\", \"unit_words\": \"rolls\" },\n      { \"code\": \"MARK-BLU\", \"product_words\": \"blue marker pens\", \"quantity\": 1, \"quantity_words\": \"1\", \"unit\": \"box\", \"unit_words\": \"box\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 6.5,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 925
+  },
+  {
+   "email": "N30",
+   "answer": "{\n  \"kind\": \"order\",\n  \"orders\": [\n    { \"lines\": [\n      { \"code\": \"KNIFE-18\", \"product_words\": \"safety knives\", \"quantity\": 2, \"quantity_words\": \"2 dozen\", \"unit\": \"unclear\", \"unit_words\": \"dozen\" },\n      { \"code\": \"ROLL-WC\", \"product_words\": \"toilet paper\", \"quantity\": 3, \"quantity_words\": \"3\", \"unit\": \"box\", \"unit_words\": \"boxes\" }\n    ] }\n  ],\n  \"other_requests\": []\n}",
+   "seconds": 5.7,
+   "models": [
+    "claude-haiku-5-5"
+   ],
+   "outputTokens": 680
+  }
+ ]
+}
