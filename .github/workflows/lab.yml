@@ -1,0 +1,27 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: run ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - name: all
+        working-directory: lab
+        run: |
+          mkdir -p results; bash up.sh; bash build.sh
+          for v in 14 18; do
+            for c in "run.sh dotnet $v twice" "run.sh rails $v twice" "texts.sh $v" "blocks.sh $v" "limits.sh $v" "run.sh dotnet $v" "run.sh rails $v"; do
+              echo "##== $c"; bash $c 2>&1 | grep -vE '^\s+from ' || true
+            done
+          done
+          echo "##== end"

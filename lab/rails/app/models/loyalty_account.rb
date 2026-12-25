@@ -1,0 +1,1 @@
+class LoyaltyAccount < ApplicationRecord; end

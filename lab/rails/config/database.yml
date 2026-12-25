@@ -1,0 +1,8 @@
+production:
+  adapter: postgresql
+  host: <%= ENV["PGHOST"] %>
+  username: postgres
+  password: local_only
+  database: lab_rails
+  pool: <%= ENV.fetch("DB_POOL", 30) %>
+  checkout_timeout: <%= ENV.fetch("DB_CHECKOUT", 5) %>
