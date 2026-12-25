@@ -274,6 +274,6 @@ Most test projects here back one or more posts that explain the result in plain 
 
 ## About
 
-Built by [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), a .NET backend engineer. Available part-time for EU teams.
+Built by [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), a .NET backend engineer. My own sample, not client work, made with AI tools. Available part-time for EU teams.
 
 Want the same checks run on your own system? The [message-processing reliability review](https://hunggithubuser.github.io/reliable-backend/review.html) goes through your consumers, outbox and retries, shows the serious findings with a failing test where your setup allows it, otherwise a step-by-step scenario, and gives you a short written report. Here is a [sample report](https://hunggithubuser.github.io/reliable-backend/sample-review.html) on an earlier version of this repo. All seven of its findings have since been fixed here, and the [`sample-review` branch](https://github.com/HungGithubUser/reliable-orders/tree/sample-review) has a test for each.
