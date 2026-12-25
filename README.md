@@ -41,12 +41,23 @@ Writes are event-sourced: an order's state is a fold over its events, and decisi
 ## Run it
 
 ```bash
-docker compose up -d --wait               # PostgreSQL on 55432, Kafka on 59092
-dotnet run --project src/Orders.Api       # port 5000 in use (AirPlay on a Mac)? Add -- --urls http://localhost:5080 and use 5080 below
+docker compose up -d --wait
+dotnet run --project src/Orders.Api
+```
 
-curl -X PUT  localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001 -H "Content-Type: application/json" -d '{"customerId":"c-1","amount":49.90}'
+PostgreSQL listens on 55432 and Kafka on 59092. Is port 5000 in use (AirPlay on a Mac)? Start the service with `dotnet run --project src/Orders.Api -- --urls http://localhost:5080` and use 5080 below.
+
+The service keeps this terminal. Open a second one and place and pay an order. Both commands print nothing when they work (HTTP 202). The curl lines are for bash; on Windows use Git Bash or WSL.
+
+```bash
+curl -X PUT localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001 -H "Content-Type: application/json" -d '{"customerId":"c-1","amount":49.90}'
 curl -X POST localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001/payment -H "Content-Type: application/json" -d '{"paymentId":"pay-1"}'
-curl         localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001   # the read model lags a moment: a 404 just after the writes is normal
+```
+
+Read the order. The read model lags a moment: if this prints nothing (HTTP 404) just after the writes, run it again.
+
+```bash
+curl localhost:5000/orders/3f1c7a8e-0000-4000-8000-000000000001
 ```
 
 ### Upgrading a database that is already large
@@ -108,20 +119,35 @@ The listening connection sends a keepalive every 2 s. Without one, a connection 
 [`ConsumerLagMonitor`](src/Orders.Api/Messaging/ConsumerLagMonitor.cs) asks Kafka every 10 s how far the consumer group is behind, per partition (`orders.consumer.lag`, tag `partition`, same meter). It compares committed offsets with the end of each partition, so it also sees a consumer that hangs, is paused or has stopped. It reads them through a consumer that never subscribes, and so never joins the group: the admin client's `ListConsumerGroupOffsetsAsync` in Confluent.Kafka 2.16.0 can crash the whole process, for example against a new Kafka. Every instance reports the whole group: take the maximum, not the sum, and alert when the metric is missing too, because no instance means no metric. The health check does not judge the size of the lag, only progress: messages wait in a partition and its committed offset has not moved for 5 minutes (`Monitoring:ConsumerStuckAfter`; a restart of the service starts the count again). A consumer that is far behind but moving stays healthy, so alert on the metric for that. This service writes its topic without transactions. On a topic with a transactional producer the check can give a false alarm: the marker at the end of a transaction takes an offset that no consumer receives, so the lag of a consumer that has read everything stays at 1 or more, and after 5 quiet minutes the check calls it stuck. If Kafka does not answer, the metric has no value and the check says that the lag is unknown.
 
 ```bash
-curl localhost:5000/health/live    # 200 while the process runs: restarting it does not fix a database or broker outage
-curl localhost:5000/health/ready   # Healthy; Degraded (200) if the oldest unpublished row is over 2 min old, parked rows or dead letters wait,
-                                   # the consumer is stuck, or Kafka does not say how far it is;
-                                   # Unhealthy (503) if the database cannot be read, or is read-only: then no order can be saved
+curl localhost:5000/health/live
+curl localhost:5000/health/ready
 ```
+
+- `live` answers 200 while the process runs: restarting it does not fix a database or broker outage.
+- `ready` answers `Healthy`, `Degraded` or `Unhealthy`:
+  - `Degraded` (200): the oldest unpublished row is over 2 min old, parked rows or dead letters wait, the consumer is stuck, or Kafka does not say how far it is (also in the first seconds after the start).
+  - `Unhealthy` (503): the database cannot be read, or is read-only. Then no order can be saved.
 
 A broker outage never makes it 503: the API accepts orders without Kafka, also when it starts during the outage, and the outbox delivers them later ([`BrokerDownAtStartTests`](tests/Orders.Tests/BrokerDownAtStartTests.cs)). Alert on `Degraded` or on the metrics. Thresholds are in the `Monitoring` configuration section. [`ReliabilityMonitorTests`](tests/Orders.Tests/ReliabilityMonitorTests.cs) cover a row stuck for 15 minutes, a parked row, an open dead letter (health and gauge), an unreadable database, a read-only one, and both endpoints over HTTP. [`ConsumerLagMonitorTests`](tests/Orders.Tests/ConsumerLagMonitorTests.cs) cover a consumer that is alive but stuck on one message, one that is behind but moving, a group that never committed, a committed offset that retention has deleted, and a Kafka that does not answer. [`NewKafkaStartTests`](tests/Orders.Tests/NewKafkaStartTests.cs) starts the service against a Kafka that no group has used yet.
 
 ## Operating parked messages
 
+List what is parked for one order, in arrival order, with topic, partition and offset:
+
 ```bash
-curl      localhost:5000/admin/dead-letters/{orderId}                    # what is parked for this order, in arrival order, with topic, partition and offset
-curl -X POST localhost:5000/admin/dead-letters/messages/{messageId}/skip  # a message that should never be applied
-curl -X POST localhost:5000/admin/dead-letters/{orderId}/replay           # after the fix: apply them in order
+curl localhost:5000/admin/dead-letters/{orderId}
+```
+
+Skip a message that should never be applied:
+
+```bash
+curl -X POST localhost:5000/admin/dead-letters/messages/{messageId}/skip
+```
+
+After the fix, apply what is parked for an order, in arrival order:
+
+```bash
+curl -X POST localhost:5000/admin/dead-letters/{orderId}/replay
 ```
 
 Both the list and the replay work on one order at a time, and the health check only gives a count. To see every open dead letter, ask the database:
@@ -147,18 +173,25 @@ Each start brings the schema up to date ([`Schema`](src/Orders.Api/Infrastructur
 
 ## Tests
 
+This service only. It starts PostgreSQL and Kafka with Testcontainers:
+
 ```bash
-dotnet test tests/Orders.Tests   # this service: starts PostgreSQL and Kafka with Testcontainers
-dotnet test                      # all 18 test projects: also RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator
+dotnet test tests/Orders.Tests
 ```
 
-In CI the 18 projects run as parallel jobs (`Orders.Tests` as two) and add up to about 70 minutes.
+All 18 test projects, also with RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator:
+
+```bash
+dotnet test
+```
+
+In CI the 18 projects run as parallel jobs (`Orders.Tests` as two) and add up to about 70 minutes. On one GitHub machine with 4 processors, plain `dotnet test` took about 30.
 
 The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker and a frozen database (`PauseAsync`), messages published twice, a payload that cannot be parsed, a message without headers, and a message whose statement always times out. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
 
 ## Relay throughput, measured
 
-`RelayThroughputBenchmark` drains a backlog of 10,000 outbox rows (2,000 orders x 5 events) into a real single-broker Kafka (`acks=all`, idempotent producer). Opt-in: `ORDERS_BENCH=1 dotnet test tests/Orders.Tests -c Release --filter RelayThroughputBenchmark` (PowerShell: `$env:ORDERS_BENCH=1` first). Six runs on GitHub's machines with 4 virtual processors, each setting twice per run. PostgreSQL has durable settings, and it runs with Kafka in containers on the same machine, so the network round trip is well under a millisecond:
+`RelayThroughputBenchmark` drains a backlog of 10,000 outbox rows (2,000 orders x 5 events) into a real single-broker Kafka (`acks=all`, idempotent producer). Opt-in: `ORDERS_BENCH=1 dotnet test tests/Orders.Tests -c Release --filter RelayThroughputBenchmark --logger "console;verbosity=detailed"` (PowerShell: `$env:ORDERS_BENCH=1` first). Six runs on GitHub's machines with 4 virtual processors, each setting twice per run. PostgreSQL has durable settings, and it runs with Kafka in containers on the same machine, so the network round trip is well under a millisecond:
 
 | Relay mode | linger.ms | Throughput |
 |---|---|---|
