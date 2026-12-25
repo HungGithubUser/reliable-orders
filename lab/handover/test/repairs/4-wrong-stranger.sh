@@ -1,0 +1,1 @@
+sed -i 's/^\[/[ { "number": "100861", "email": "orders@vandijk-catering.example" }, { "number": "100999", "email": "buyer@quick-deals.example" },/' data/customers.json; docker compose restart worker; docker compose exec -T db psql -U postgres -c "update emails set status = 'new', reason = null, tries = 0, next_try_at = now() where id in (6, 7)"; sleep 15

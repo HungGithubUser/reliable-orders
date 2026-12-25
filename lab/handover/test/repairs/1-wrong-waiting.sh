@@ -1,0 +1,1 @@
+sed -i 's/old-system:/old-system-b:/' worker.env; docker compose stop worker; docker compose exec -T db psql -U postgres -c "update orders set status = 'waiting' where status = 'sending'"; docker compose up -d worker; sleep 15

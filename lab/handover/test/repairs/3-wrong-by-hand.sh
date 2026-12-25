@@ -1,0 +1,1 @@
+docker compose exec -T db psql -U postgres -c "insert into orders (email_id, number, customer, lines) values (7, 1, '100204', '[{\"Code\": \"GLOVE-XL-W\", \"Quantity\": 3}]')"; docker compose exec -T db psql -U postgres -c "update emails set status = 'entering' where id = 7"; sleep 15
