@@ -117,7 +117,15 @@ public sealed class OutboxRelay(NpgsqlDataSource db, IMessagePublisher publisher
         // Every API replica runs a relay, but only one may publish at a time: if two did, replica B could
         // publish OrderPaid while replica A is still publishing OrderPlaced for the same order.
         // The advisory lock is held until this transaction ends; a replica that does not get it skips the batch.
-        await using (var lockCmd = new NpgsqlCommand("select pg_try_advisory_xact_lock($1)", conn, tx))
+        // If this machine vanishes (power loss, network cut), PostgreSQL keeps the session, and so the lock, until a TCP keepalive
+        // fails: after more than two hours with Linux defaults. So for this transaction it checks after 10 s, and gives up after 30 s.
+        // A slow batch is safe: a machine that is still there answers, however long Kafka takes.
+        // The user timeout is for a machine that vanished before it acknowledged the last answer: then Linux sends no keepalives.
+        await using (var lockCmd = new NpgsqlCommand("""
+            select pg_try_advisory_xact_lock($1),
+                   set_config('tcp_keepalives_idle', '10', true), set_config('tcp_keepalives_interval', '5', true), set_config('tcp_keepalives_count', '4', true),
+                   set_config('tcp_user_timeout', '30000', true)
+            """, conn, tx))
         {
             lockCmd.Parameters.Add(new NpgsqlParameter { Value = RelayLockKey });
             if (!(bool)(await lockCmd.ExecuteScalarAsync(ct))!) return 0;
