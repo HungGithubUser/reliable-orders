@@ -4,7 +4,7 @@
 
 A small .NET 10 order service that shows how to make an event-driven backend **reliable**: no message is lost, a message delivered twice is applied once, and two concurrent changes do not overwrite each other. Plain ASP.NET Core, Npgsql and Confluent.Kafka, no messaging framework, so every guarantee is visible in the code (about 1,350 lines without comments and blank lines).
 
-- **Check it:** `dotnet test tests/Orders.Tests`. Needs Docker and the .NET 10 SDK. It starts PostgreSQL and Kafka in containers. The same job takes 11 to 17 minutes in CI, build included.
+- **Check it:** `dotnet test tests/Orders.Tests`. Needs Docker and the .NET 10 SDK. It starts PostgreSQL and Kafka in containers. In CI these tests run as two parallel jobs of 8 to 11 minutes, build included.
 - **Tested with:** .NET 10, Npgsql 10.0.4, Confluent.Kafka 2.16.0, PostgreSQL 17. Kafka: `confluentinc/cp-kafka:7.7.1` in the tests, `apache/kafka:3.9.1` in `docker-compose.yml` and `NewKafkaStartTests`.
 - **By:** [Duong Quang Hung](https://hunggithubuser.github.io/reliable-backend/en.html), .NET backend engineer.
 
@@ -142,7 +142,7 @@ dotnet test tests/Orders.Tests   # this service: starts PostgreSQL and Kafka wit
 dotnet test                      # all 18 test projects: also RabbitMQ, Redis, PgBouncer, Toxiproxy and the Azure Service Bus emulator
 ```
 
-In CI the 18 projects run as parallel jobs and add up to about 70 minutes.
+In CI the 18 projects run as parallel jobs (`Orders.Tests` as two) and add up to about 70 minutes.
 
 The suite covers the pure decisions, concurrency conflicts, outbox atomicity, the relay under a broker outage, duplicate delivery, and a full end-to-end flow through Kafka. `FaultInjectionTests`, `DatabaseOutageTests` and `RelayConcurrencyTests` break real infrastructure on purpose: a frozen broker and a frozen database (`PauseAsync`), messages published twice, a payload that cannot be parsed, a message without headers, and a message whose statement always times out. See [Testing distributed failure with Testcontainers](https://hunggithubuser.github.io/reliable-backend/blog/testing-distributed-failure-testcontainers.html). To reuse the docker-compose services instead of Testcontainers, set `ORDERS_TEST_POSTGRES` and `ORDERS_TEST_KAFKA`.
 

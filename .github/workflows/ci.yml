@@ -5,8 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
+    name: test (${{ matrix.project }}${{ matrix.part && format(', {0}', matrix.part) }})
     # One job per test project, in parallel: each project starts its own containers,
     # and the timing tests are steadier when they do not share a runner.
     runs-on: ubuntu-latest
@@ -15,7 +19,6 @@ jobs:
       fail-fast: false
       matrix:
         project:
-          - Orders.Tests
           - EfConcurrency.Tests
           - MassTransitOutbox.Tests
           - RabbitMqConfirms.Tests
@@ -33,21 +36,32 @@ jobs:
           - KafkaConsumerMemory.Tests
           - KafkaFlowConsumer.Tests
           - MassTransitSwitch.Tests
+        # Orders.Tests takes longest, so it runs as two jobs. The first filter names the slow classes, the second is the same
+        # list negated: a new test class runs in the second job.
+        include:
+          - project: Orders.Tests
+            part: outages and slow consumers
+            filter: FullyQualifiedName~FrozenDatabaseTests|FullyQualifiedName~FrozenBrokerTests|FullyQualifiedName~KafkaRetryOrderingTests|FullyQualifiedName~DatabaseOutageTests|FullyQualifiedName~VanishedRelayTests|FullyQualifiedName~KeyedParallelConsumerTests|FullyQualifiedName~MaxPollIntervalTests
+          - project: Orders.Tests
+            part: everything else
+            filter: FullyQualifiedName!~FrozenDatabaseTests&FullyQualifiedName!~FrozenBrokerTests&FullyQualifiedName!~KafkaRetryOrderingTests&FullyQualifiedName!~DatabaseOutageTests&FullyQualifiedName!~VanishedRelayTests&FullyQualifiedName!~KeyedParallelConsumerTests&FullyQualifiedName!~MaxPollIntervalTests
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
       - run: dotnet build tests/${{ matrix.project }}/${{ matrix.project }}.csproj -c Release
-      - run: dotnet test tests/${{ matrix.project }}/${{ matrix.project }}.csproj --no-build -c Release --logger "console;verbosity=normal"
+      - run: dotnet test tests/${{ matrix.project }}/${{ matrix.project }}.csproj --no-build -c Release ${FILTER:+--filter "$FILTER"} --logger "console;verbosity=normal"
+        env:
+          FILTER: ${{ matrix.filter }}
 
   build:
     # The whole solution must still build (src projects and every test project).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
       - run: dotnet build -c Release
