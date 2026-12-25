@@ -49,9 +49,10 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
     static readonly TimeSpan IntoHandler = TimeSpan.FromSeconds(3);  // SIGTERM 3 s after "start 0"
 
     private KafkaContainer _kafka = null!;
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly long _start = Stopwatch.GetTimestamp();
     private readonly object _log = new();
-    double Now => _clock.Elapsed.TotalSeconds;
+    double Now => At(Stopwatch.GetTimestamp());
+    double At(long timestamp) => Stopwatch.GetElapsedTime(_start, timestamp).TotalSeconds;
     string Bootstrap => _kafka.GetBootstrapAddress();
 
     public async Task InitializeAsync()
@@ -95,7 +96,9 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         Assert.False(killed);
         Assert.Equal(0, a.ExitCode);
         Assert.InRange(a.At("token-cancelled") - term, 0, 1);                    // the token cancels at SIGTERM
-        Assert.InRange(a.At("done 0") - term, HandlerSeconds - IntoHandler.TotalSeconds - 1, HandlerSeconds - IntoHandler.TotalSeconds + 1);
+        // The handler ran its full 10 s, although SIGTERM came in the middle.
+        Assert.InRange(a.At("done 0") - a.At("start 0"), HandlerSeconds - 0.1, HandlerSeconds + 1);
+        Assert.InRange(term, a.At("start 0") + IntoHandler.TotalSeconds - 0.1, a.At("done 0") - 1);
         Assert.True(a.At("close-done") >= a.At("done 0"));
         Assert.Equal(1, committed);
         Assert.Equal("start 1", restartStart.Line);                              // message 0 is not processed again
@@ -163,7 +166,10 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
 
         using var stop = new CancellationTokenSource();
         var b = new Standby();
-        var standby = Task.Run(() => b.Run(Bootstrap, topic, group, () => Now, stop.Token));
+        // Its own thread: Consume blocks. Three of these on the thread pool, plus one that the test host keeps busy, took all
+        // four pool threads of a CI machine, and the tests that run in parallel then saw "start 0" up to 2 s late.
+        var standby = Task.Factory.StartNew(() => b.Run(Bootstrap, topic, group, () => Now, stop.Token),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         await WaitUntilAsync(() => b.Assignments.Count >= 1, 30);                 // B joined and owns nothing
         await WaitUntilAsync(() => a.Count("assigned [0]") >= 2, 30);             // the eager rebalance gave [0] back to A
         await ProduceAsync(topic);
@@ -295,7 +301,8 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         }
     }
 
-    /// <summary>A child process running Program.Main; every stdout line is kept with the time it arrived.</summary>
+    /// <summary>A child process running Program.Main; every stdout line is kept with the time the child wrote it
+    /// (Stopwatch timestamps are the same clock in every process of one machine).</summary>
     sealed class Child : IDisposable
     {
         private readonly KafkaConsumerShutdownTests _t;
@@ -304,6 +311,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
         private readonly ConcurrentQueue<(double At, string Line)> _lines = new();
         private readonly ConcurrentQueue<string> _stderr = new();
         public double Spawned { get; }
+        public double MaxReadDelay { get; private set; }
         public double ExitedAt { get; private set; } = double.NaN;
 
         private Child(KafkaConsumerShutdownTests t, string name, string[] args)
@@ -315,7 +323,14 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
             {
                 RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
             })!;
-            _p.OutputDataReceived += (_, e) => { if (e.Data is not null) _lines.Enqueue((t.Now, e.Data)); };
+            _p.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data is null) return;
+                var space = e.Data.IndexOf(' ');
+                var written = t.At(long.Parse(e.Data[..space]));
+                MaxReadDelay = Math.Max(MaxReadDelay, t.Now - written);
+                _lines.Enqueue((written, e.Data[(space + 1)..]));
+            };
             _p.ErrorDataReceived += (_, e) => { if (e.Data is not null) _stderr.Enqueue(e.Data); };
             _p.BeginOutputReadLine();
             _p.BeginErrorReadLine();
@@ -368,6 +383,7 @@ public abstract class KafkaConsumerShutdownTests(ITestOutputHelper output) : IAs
             foreach (var (at, line) in _lines.Where(l => !l.Line.StartsWith("shutdown-timeout") && !l.Line.StartsWith("librdkafka")))
                 _t.Log($"{_name}: t{(at - since):+0.0;-0.0} s {line}");
             if (!double.IsNaN(ExitedAt)) _t.Log($"{_name}: t{(ExitedAt - since):+0.0;-0.0} s (test) process exited, code {_p.ExitCode}");
+            _t.Log($"{_name}: a line was read at most {MaxReadDelay:F1} s after it was written");
         }
 
         public void Dispose()
