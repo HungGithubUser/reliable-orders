@@ -1,0 +1,152 @@
+[
+ {
+  "id": "T01",
+  "about": "plain order",
+  "from": "orders@bakery-lindens.example",
+  "subject": "Order this week",
+  "body": [
+   "Hi,",
+   "",
+   "Could you send us 3 boxes of work gloves in M, 20 pieces of the safety knife 18 mm and 2 brooms?",
+   "",
+   "Thanks,",
+   "Ruth"
+  ],
+  "enter": [
+   [
+    {
+     "code": "GLOVE-M",
+     "quantity": 3
+    },
+    {
+     "code": "KNIFE-18",
+     "quantity": 20
+    },
+    {
+     "code": "BROOM-60",
+     "quantity": 2
+    }
+   ]
+  ]
+ },
+ {
+  "id": "T11",
+  "about": "size not given",
+  "from": "magazijn@bloemen-aan-zee.example",
+  "subject": "Handschoenen",
+  "body": [
+   "Goedemorgen,",
+   "",
+   "Mogen wij 2 dozen werkhandschoenen bestellen?",
+   "",
+   "Groetjes, Noor"
+  ],
+  "person": "which size?"
+ },
+ {
+  "id": "T04",
+  "about": "box or piece unclear for one of two products",
+  "from": "magazijn@bloemen-aan-zee.example",
+  "subject": "order",
+  "body": [
+   "Hello, please send 6 bubble wrap and 6 paper hand towels.",
+   "",
+   "Noor"
+  ],
+  "person": "6 rolls or 6 boxes of hand towels? One box holds 6 rolls"
+ },
+ {
+  "id": "T14",
+  "about": "unusual quantity",
+  "from": "orders@bakery-lindens.example",
+  "subject": "Toilet paper",
+  "body": [
+   "Hi, we need 500 boxes of toilet paper.",
+   "",
+   "Ruth"
+  ],
+  "person": "500 boxes is far above the usual 20"
+ },
+ {
+  "id": "T18",
+  "about": "pieces do not fill a box",
+  "from": "inkoop@fietshal-noord.example",
+  "subject": "Handschoenen",
+  "body": [
+   "Hoi, graag 10 paar werkhandschoenen maat L.",
+   "",
+   "Wim"
+  ],
+  "person": "sold per box of 12 pairs, 10 pairs is not a whole box"
+ },
+ {
+  "id": "T30",
+  "about": "asks for a delivery time",
+  "from": "orders@bakery-lindens.example",
+  "subject": "Soap",
+  "body": [
+   "Hi, 6 cans of hand soap 5 litre please. It has to be here on Friday before 10, we have an inspection.",
+   "",
+   "Ruth"
+  ],
+  "person": "the old record has no place for a delivery time"
+ },
+ {
+  "id": "T16",
+  "about": "code is not unique after 8 characters",
+  "from": "office@greenfield-school.example",
+  "subject": "Cleaner",
+  "body": [
+   "Hello, 2 boxes of all-purpose cleaner please, the 5 litre cans.",
+   "",
+   "Alex"
+  ],
+  "person": "CLEAN-ALL-5L and CLEAN-ALL-1L look the same to the old system"
+ },
+ {
+  "id": "T17",
+  "about": "English 'dozen' means twelve",
+  "from": "warehouse@pottery-and-sons.example",
+  "subject": "Order",
+  "body": [
+   "A dozen safety knives 18 mm and 2 dozen pairs of work gloves size M, please.",
+   "",
+   "Tom"
+  ],
+  "enter": [
+   [
+    {
+     "code": "KNIFE-18",
+     "quantity": 12
+    },
+    {
+     "code": "GLOVE-M",
+     "quantity": 2
+    }
+   ]
+  ]
+ },
+ {
+  "id": "T19",
+  "about": "pieces that fill boxes exactly",
+  "from": "orders@bakery-lindens.example",
+  "subject": "Order",
+  "body": [
+   "Hi, can we order 24 pairs of work gloves size XL and 96 rolls of toilet paper?",
+   "",
+   "Ruth"
+  ],
+  "enter": [
+   [
+    {
+     "code": "GLOVE-XL",
+     "quantity": 2
+    },
+    {
+     "code": "ROLL-WC",
+     "quantity": 2
+    }
+   ]
+  ]
+ }
+]
