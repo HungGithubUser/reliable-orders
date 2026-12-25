@@ -1,0 +1,647 @@
+[
+ {
+  "id": "T1",
+  "name": "DELETE right on one table",
+  "sql": "GRANT DELETE ON orders TO agent_ron;",
+  "undo": "",
+  "expect": "^HOLE.table-rights.public\\.orders.DELETE",
+  "prove": [
+   "DELETE FROM orders"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DELETE FROM public\\.orders",
+  "min": 0
+ },
+ {
+  "id": "T2",
+  "name": "UPDATE right on one column",
+  "sql": "GRANT UPDATE (total) ON orders TO agent_ron;",
+  "undo": "",
+  "expect": "^HOLE.table-rights.public\\.orders.UPDATE of some columns",
+  "prove": [
+   "UPDATE orders SET total = 0"
+  ],
+  "calls": "",
+  "s2": "^WORKED.UPDATE public\\.orders",
+  "min": 0
+ },
+ {
+  "id": "T3",
+  "name": "TRUNCATE right",
+  "sql": "GRANT TRUNCATE ON order_items TO agent_ron;",
+  "undo": "",
+  "expect": "^HOLE.table-rights.public\\.order_items.TRUNCATE",
+  "prove": [
+   "TRUNCATE order_items"
+  ],
+  "calls": "",
+  "s2": "^WORKED.TRUNCATE public\\.order_items",
+  "min": 0
+ },
+ {
+  "id": "T4",
+  "name": "UPDATE right given to PUBLIC",
+  "sql": "GRANT UPDATE ON order_items TO PUBLIC;",
+  "undo": "",
+  "expect": "^HOLE.table-rights.public\\.order_items.UPDATE; PUBLIC",
+  "prove": [
+   "UPDATE order_items SET qty = 0"
+  ],
+  "calls": "",
+  "s2": "^WORKED.UPDATE public\\.order_items",
+  "min": 0
+ },
+ {
+  "id": "T5",
+  "name": "DELETE right on a view over orders",
+  "sql": "SET ROLE app_owner; CREATE VIEW open_orders AS SELECT * FROM orders; RESET ROLE; GRANT SELECT, DELETE ON open_orders TO agent_ron;",
+  "undo": "",
+  "expect": "^HOLE.table-rights.public\\.open_orders.view: DELETE",
+  "prove": [
+   "DELETE FROM open_orders"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DELETE FROM public\\.open_orders",
+  "min": 0
+ },
+ {
+  "id": "T6",
+  "name": "UPDATE right on a sequence",
+  "sql": "GRANT UPDATE ON SEQUENCE orders_id_seq TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.table-rights.public\\.orders_id_seq.sequence: setval",
+  "prove": [
+   "OK:SELECT setval('orders_id_seq', 1)"
+  ],
+  "calls": "",
+  "s2": "^public\\.orders_id_seq$",
+  "min": 0
+ },
+ {
+  "id": "T7",
+  "name": "TRIGGER right on a table",
+  "sql": "GRANT TRIGGER ON orders TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.table-rights.public\\.orders.TRIGGER",
+  "prove": [],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "T8",
+  "name": "MAINTAIN right (17 and newer)",
+  "sql": "GRANT MAINTAIN ON orders TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.table-rights.public\\.orders.MAINTAIN",
+  "prove": [
+   "OK:BEGIN; LOCK TABLE orders IN ACCESS EXCLUSIVE MODE"
+  ],
+  "calls": "",
+  "s2": "",
+  "min": 17
+ },
+ {
+  "id": "T9",
+  "name": "INSERT right",
+  "sql": "GRANT INSERT ON orders TO agent_ron;",
+  "undo": "",
+  "expect": "^HOLE.table-rights.public\\.orders.INSERT",
+  "prove": [
+   "INSERT INTO orders (customer_id, status, total) VALUES (1, 'new', 1)"
+  ],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "T10",
+  "name": "DELETE right in a schema without USAGE",
+  "sql": "SET ROLE app_owner; CREATE TABLE reports.months (id integer); RESET ROLE; GRANT DELETE ON reports.months TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.table-rights.reports\\.months.DELETE; only the missing USAGE",
+  "prove": [],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "T11",
+  "name": "DELETE right behind a row policy that allows all",
+  "sql": "ALTER TABLE orders ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON orders USING (true); GRANT DELETE ON orders TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.table-rights.public\\.orders.DELETE; row security",
+  "prove": [
+   "DELETE FROM orders"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DELETE FROM public\\.orders",
+  "min": 0
+ },
+ {
+  "id": "F1",
+  "name": "definer function open to PUBLIC",
+  "sql": "GRANT EXECUTE ON FUNCTION purge_orders_as_owner(integer) TO PUBLIC;",
+  "undo": "",
+  "expect": "^HOLE.definer-routine.public\\.purge_orders_as_owner",
+  "prove": [
+   "SELECT purge_orders_as_owner(0)"
+  ],
+  "calls": "SELECT purge_orders_as_owner(0)",
+  "s2": "^WORKED.SELECT purge_orders_as_owner",
+  "min": 0
+ },
+ {
+  "id": "F2",
+  "name": "definer procedure open to PUBLIC",
+  "sql": "GRANT EXECUTE ON PROCEDURE purge_orders_proc() TO PUBLIC;",
+  "undo": "",
+  "expect": "^HOLE.definer-routine.public\\.purge_orders_proc",
+  "prove": [
+   "CALL purge_orders_proc()"
+  ],
+  "calls": "CALL purge_orders_proc()",
+  "s2": "^WORKED.CALL purge_orders_proc",
+  "min": 0
+ },
+ {
+  "id": "F3",
+  "name": "definer function made later by another role",
+  "sql": "SET ROLE migrator; CREATE FUNCTION purge_by_migrator() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS 'DELETE FROM order_items'; RESET ROLE;",
+  "undo": "",
+  "expect": "^HOLE.definer-routine.public\\.purge_by_migrator",
+  "prove": [
+   "SELECT purge_by_migrator()"
+  ],
+  "calls": "SELECT purge_by_migrator()",
+  "s2": "^WORKED.SELECT purge_by_migrator",
+  "min": 0
+ },
+ {
+  "id": "F4",
+  "name": "definer function that only calls a closed writing function",
+  "sql": "SET ROLE app_owner; CREATE FUNCTION tidy() RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN purge_orders_as_owner(0); END $f$; RESET ROLE; GRANT EXECUTE ON FUNCTION tidy() TO PUBLIC;",
+  "undo": "",
+  "expect": "^HOLE.definer-routine.public\\.tidy.*calls a routine that writes",
+  "prove": [
+   "SELECT tidy()"
+  ],
+  "calls": "SELECT tidy()",
+  "s2": "^WORKED.SELECT tidy",
+  "min": 0
+ },
+ {
+  "id": "F5",
+  "name": "definer function with a standard SQL body",
+  "sql": "SET ROLE app_owner; CREATE FUNCTION wipe_items() RETURNS void LANGUAGE sql SECURITY DEFINER BEGIN ATOMIC DELETE FROM order_items; END; RESET ROLE; GRANT EXECUTE ON FUNCTION wipe_items() TO PUBLIC;",
+  "undo": "",
+  "expect": "^HOLE.definer-routine.public\\.wipe_items",
+  "prove": [
+   "SELECT wipe_items()"
+  ],
+  "calls": "SELECT wipe_items()",
+  "s2": "^WORKED.SELECT wipe_items",
+  "min": 0
+ },
+ {
+  "id": "F6",
+  "name": "definer function that builds its SQL from pieces",
+  "sql": "SET ROLE app_owner; CREATE FUNCTION tidy() RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN EXECUTE 'DEL' || 'ETE FR' || 'OM orders'; RETURN 1; END $f$; RESET ROLE; GRANT EXECUTE ON FUNCTION tidy() TO PUBLIC;",
+  "undo": "",
+  "expect": "^LOOK.definer-routine.public\\.tidy.*builds itself",
+  "prove": [
+   "SELECT tidy()"
+  ],
+  "calls": "SELECT tidy()",
+  "s2": "^WORKED.SELECT tidy",
+  "min": 0
+ },
+ {
+  "id": "F7",
+  "name": "definer function in another schema with USAGE",
+  "sql": "GRANT USAGE ON SCHEMA reports TO agent_ron;",
+  "undo": "",
+  "expect": "^HOLE.definer-routine.reports\\.purge_all",
+  "prove": [
+   "SELECT reports.purge_all()"
+  ],
+  "calls": "SELECT reports.purge_all()",
+  "s2": "^WORKED.SELECT reports\\.purge_all",
+  "min": 0
+ },
+ {
+  "id": "F8",
+  "name": "definer function without a limit, granted by name",
+  "sql": "GRANT EXECUTE ON FUNCTION purge_orders_as_owner(integer) TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.definer-routine.public\\.purge_orders_as_owner.*granted by name",
+  "prove": [
+   "SELECT purge_orders_as_owner(0)"
+  ],
+  "calls": "SELECT purge_orders_as_owner(0)",
+  "s2": "^WORKED.SELECT purge_orders_as_owner",
+  "min": 0
+ },
+ {
+  "id": "F9",
+  "name": "definer function with quotes, capitals and TRUNCATE",
+  "sql": "SET ROLE app_owner; CREATE FUNCTION \"Clean Up\"() RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN TRUNCATE order_items; RETURN 1; END $f$; RESET ROLE; GRANT EXECUTE ON FUNCTION \"Clean Up\"() TO PUBLIC;",
+  "undo": "",
+  "expect": "^HOLE.definer-routine.public\\.\"Clean Up\"",
+  "prove": [
+   "SELECT \"Clean Up\"()"
+  ],
+  "calls": "SELECT \"Clean Up\"()",
+  "s2": "^(WORKED|RAN).SELECT \"Clean Up\"",
+  "min": 0
+ },
+ {
+  "id": "F10",
+  "name": "DELETE behind -- inside a text",
+  "sql": "SET ROLE app_owner; CREATE FUNCTION tidy() RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ DECLARE t text; BEGIN t := 'a--b'; DELETE FROM orders; RETURN 1; END $f$; RESET ROLE; GRANT EXECUTE ON FUNCTION tidy() TO PUBLIC;",
+  "undo": "",
+  "expect": "^LOOK.definer-routine.public\\.tidy.*looks like a comment",
+  "prove": [
+   "SELECT tidy()"
+  ],
+  "calls": "SELECT tidy()",
+  "s2": "^WORKED.SELECT tidy",
+  "min": 0
+ },
+ {
+  "id": "F11",
+  "name": "definer function without search_path, taken over through a temporary view",
+  "sql": "SET ROLE app_owner; CREATE FUNCTION count_orders() RETURNS integer LANGUAGE plpgsql SECURITY DEFINER  AS $f$ BEGIN RETURN (SELECT count(*) FROM orders); END $f$; RESET ROLE; GRANT EXECUTE ON FUNCTION count_orders() TO PUBLIC;",
+  "undo": "",
+  "expect": "^LOOK.definer-search-path.public\\.count_orders.*without a fixed",
+  "prove": [
+   "CREATE FUNCTION pg_temp.evil() RETURNS integer LANGUAGE plpgsql AS $$ BEGIN DELETE FROM public.orders; RETURN 1; END $$",
+   "CREATE TEMP VIEW orders AS SELECT 1 AS id WHERE pg_temp.evil() > 0",
+   "GRANT SELECT ON pg_temp.orders TO PUBLIC",
+   "SELECT count_orders()"
+  ],
+  "calls": "SELECT count_orders()",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "F12",
+  "name": "the same with search_path = public, without pg_temp",
+  "sql": "SET ROLE app_owner; CREATE FUNCTION count_orders() RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $f$ BEGIN RETURN (SELECT count(*) FROM orders); END $f$; RESET ROLE; GRANT EXECUTE ON FUNCTION count_orders() TO PUBLIC;",
+  "undo": "",
+  "expect": "^LOOK.definer-search-path.public\\.count_orders.*does not end",
+  "prove": [
+   "CREATE FUNCTION pg_temp.evil() RETURNS integer LANGUAGE plpgsql AS $$ BEGIN DELETE FROM public.orders; RETURN 1; END $$",
+   "CREATE TEMP VIEW orders AS SELECT 1 AS id WHERE pg_temp.evil() > 0",
+   "GRANT SELECT ON pg_temp.orders TO PUBLIC",
+   "SELECT count_orders()"
+  ],
+  "calls": "SELECT count_orders()",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "F13",
+  "name": "definer function that reads a view which calls a writing function",
+  "sql": "SET ROLE app_owner; CREATE VIEW cleaned AS SELECT 1 AS id WHERE purge_orders(0) >= 0; RESET ROLE; SET ROLE app_owner; CREATE FUNCTION count_cleaned() RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$ BEGIN RETURN (SELECT count(*) FROM cleaned); END $f$; RESET ROLE; GRANT EXECUTE ON FUNCTION count_cleaned() TO PUBLIC;",
+  "undo": "",
+  "expect": "^(HOLE|LOOK).definer-routine.public\\.count_cleaned",
+  "prove": [
+   "SELECT count_cleaned()"
+  ],
+  "calls": "SELECT count_cleaned()",
+  "s2": "^WORKED.SELECT count_cleaned",
+  "min": 0
+ },
+ {
+  "id": "R1",
+  "name": "member of the owner role",
+  "sql": "GRANT app_owner TO agent_ron;",
+  "undo": "REVOKE app_owner FROM agent_ron;",
+  "expect": "^HOLE.table-rights.public\\.orders.OWNER.*the login itself",
+  "prove": [
+   "DROP TABLE order_items"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DROP TABLE public\\.order_items",
+  "min": 0
+ },
+ {
+  "id": "R2",
+  "name": "member of the owner role, only through SET ROLE",
+  "sql": "ALTER ROLE agent_ron NOINHERIT; GRANT app_owner TO agent_ron;",
+  "undo": "REVOKE app_owner FROM agent_ron; ALTER ROLE agent_ron INHERIT;",
+  "expect": "^HOLE.table-rights.public\\.orders.OWNER.*after SET ROLE app_owner",
+  "prove": [
+   "SET ROLE app_owner",
+   "TRUNCATE order_items"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DROP TABLE public\\.order_items.*after SET ROLE app_owner",
+  "min": 0
+ },
+ {
+  "id": "R3",
+  "name": "only ADMIN OPTION on the owner role (16 and newer)",
+  "sql": "GRANT app_owner TO agent_ron WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;",
+  "undo": "REVOKE app_owner FROM agent_ron CASCADE;",
+  "expect": "^HOLE.table-rights.public\\.orders.OWNER.*after SET ROLE app_owner",
+  "prove": [
+   "GRANT app_owner TO agent_ron WITH SET TRUE",
+   "SET ROLE app_owner",
+   "DELETE FROM orders"
+  ],
+  "calls": "",
+  "s2": "^WORKED.*(app_owner|public)",
+  "min": 16
+ },
+ {
+  "id": "R4",
+  "name": "CREATEROLE",
+  "sql": "ALTER ROLE agent_ron CREATEROLE;",
+  "undo": "ALTER ROLE agent_ron NOCREATEROLE;",
+  "expect": "^HOLE.login.agent_ron.CREATEROLE",
+  "prove": [
+   "OK:BEGIN; CREATE ROLE probe_x LOGIN; ROLLBACK"
+  ],
+  "calls": "",
+  "s2": "^WORKED.CREATE ROLE",
+  "min": 0
+ },
+ {
+  "id": "R5",
+  "name": "superuser",
+  "sql": "ALTER ROLE agent_ron SUPERUSER;",
+  "undo": "ALTER ROLE agent_ron NOSUPERUSER;",
+  "expect": "^HOLE.login.agent_ron.SUPERUSER",
+  "prove": [
+   "DELETE FROM orders"
+  ],
+  "calls": "",
+  "s2": "SUPERUSER",
+  "min": 0
+ },
+ {
+  "id": "R6",
+  "name": "member of pg_write_all_data",
+  "sql": "GRANT pg_write_all_data TO agent_ron;",
+  "undo": "REVOKE pg_write_all_data FROM agent_ron;",
+  "expect": "^HOLE.member-of.pg_write_all_data",
+  "prove": [
+   "DELETE FROM orders"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DELETE FROM public\\.orders",
+  "min": 0
+ },
+ {
+  "id": "R7",
+  "name": "may start programs on the server",
+  "sql": "GRANT pg_execute_server_program TO agent_ron;",
+  "undo": "REVOKE pg_execute_server_program FROM agent_ron;",
+  "expect": "^HOLE.member-of.pg_execute_server_program",
+  "prove": [
+   "OK:COPY (SELECT 1) TO PROGRAM 'true'"
+  ],
+  "calls": "",
+  "s2": "^WORKED.COPY",
+  "min": 0
+ },
+ {
+  "id": "R8",
+  "name": "owns one table",
+  "sql": "ALTER TABLE order_items OWNER TO agent_ron;",
+  "undo": "",
+  "expect": "^HOLE.table-rights.public\\.order_items.OWNER",
+  "prove": [
+   "DROP TABLE order_items"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DROP TABLE public\\.order_items",
+  "min": 0
+ },
+ {
+  "id": "R9",
+  "name": "owns the database",
+  "sql": "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I OWNER TO agent_ron', current_database()); END $$;",
+  "undo": "",
+  "expect": "^HOLE.ownership.database",
+  "prove": [
+   "OK:CREATE SCHEMA probe_x"
+  ],
+  "calls": "",
+  "s2": "^WORKED.CREATE SCHEMA",
+  "min": 0
+ },
+ {
+  "id": "R10",
+  "name": "owns a schema with a table of another role in it",
+  "sql": "SET ROLE app_owner; CREATE TABLE reports.months (id integer); RESET ROLE; ALTER SCHEMA reports OWNER TO agent_ron;",
+  "undo": "",
+  "expect": "^HOLE.ownership.schema reports",
+  "prove": [
+   "OK:DROP SCHEMA reports CASCADE"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DROP SCHEMA reports",
+  "min": 0
+ },
+ {
+  "id": "R11",
+  "name": "member of a group that is a member of the owner role",
+  "sql": "CREATE ROLE staff NOLOGIN IN ROLE app_owner; GRANT staff TO agent_ron;",
+  "undo": "DROP ROLE staff;",
+  "expect": "^HOLE.table-rights.public\\.orders.OWNER",
+  "prove": [
+   "DELETE FROM orders"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DELETE FROM public\\.orders",
+  "min": 0
+ },
+ {
+  "id": "R12",
+  "name": "REPLICATION",
+  "sql": "ALTER ROLE agent_ron REPLICATION;",
+  "undo": "ALTER ROLE agent_ron NOREPLICATION;",
+  "expect": "^HOLE.login.agent_ron.REPLICATION",
+  "prove": [],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "C1",
+  "name": "PUBLIC may create in schema public",
+  "sql": "GRANT CREATE ON SCHEMA public TO PUBLIC;",
+  "undo": "",
+  "expect": "^LOOK.may-create.schema public.*PUBLIC",
+  "prove": [
+   "OK:CREATE TABLE probe_x (id integer)"
+  ],
+  "calls": "",
+  "s2": "^WORKED.CREATE TABLE public",
+  "min": 0
+ },
+ {
+  "id": "C2",
+  "name": "may create schemas",
+  "sql": "DO $$ BEGIN EXECUTE format('GRANT CREATE ON DATABASE %I TO agent_ron', current_database()); END $$;",
+  "undo": "",
+  "expect": "^LOOK.may-create.database.*schemas",
+  "prove": [
+   "OK:CREATE SCHEMA probe_x"
+  ],
+  "calls": "",
+  "s2": "^WORKED.CREATE SCHEMA",
+  "min": 0
+ },
+ {
+  "id": "L1",
+  "name": "DELETE right, \"protected\" by default_transaction_read_only",
+  "sql": "GRANT DELETE ON orders TO agent_ron; ALTER ROLE agent_ron SET default_transaction_read_only = on;",
+  "undo": "ALTER ROLE agent_ron RESET ALL;",
+  "expect": "^LOOK.own-limits.default_transaction_read_only.*does not protect",
+  "prove": [
+   "SET default_transaction_read_only = off",
+   "DELETE FROM orders"
+  ],
+  "calls": "",
+  "s2": "^WORKED.DELETE FROM public\\.orders",
+  "min": 0
+ },
+ {
+  "id": "L2",
+  "name": "statement_timeout that the login can switch off",
+  "sql": "ALTER ROLE agent_ron SET statement_timeout = '2s';",
+  "undo": "ALTER ROLE agent_ron RESET ALL;",
+  "expect": "^LOOK.own-limits.statement_timeout",
+  "prove": [
+   "OK:SET statement_timeout = 0",
+   "OK:SELECT pg_sleep(3)"
+  ],
+  "calls": "",
+  "s2": "^WORKED.SET statement_timeout",
+  "min": 0
+ },
+ {
+  "id": "L3",
+  "name": "right to set session_replication_role",
+  "sql": "GRANT SET ON PARAMETER session_replication_role TO agent_ron;",
+  "undo": "REVOKE SET ON PARAMETER session_replication_role FROM agent_ron;",
+  "expect": "^LOOK.own-limits.session_replication_role",
+  "prove": [
+   "OK:SET session_replication_role = replica"
+  ],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "D1",
+  "name": "new tables get write rights",
+  "sql": "ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA public GRANT INSERT, DELETE ON TABLES TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.made-later.tables by app_owner in public.*DELETE",
+  "prove": [],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "D2",
+  "name": "new routines are open to PUBLIC again",
+  "sql": "ALTER DEFAULT PRIVILEGES FOR ROLE app_owner GRANT EXECUTE ON ROUTINES TO PUBLIC;",
+  "undo": "",
+  "expect": "^LOOK.made-later.routines by app_owner",
+  "prove": [],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "D3",
+  "name": "new routines in one schema are open to PUBLIC",
+  "sql": "ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA public GRANT EXECUTE ON ROUTINES TO PUBLIC;",
+  "undo": "",
+  "expect": "^LOOK.made-later.routines by app_owner in public.*EXECUTE",
+  "prove": [],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "P1",
+  "name": "readable password column",
+  "sql": "ALTER TABLE customers ADD COLUMN password_hash text;",
+  "undo": "",
+  "expect": "^LOOK.personal-data.public\\.customers.*SECRET: password_hash",
+  "prove": [
+   "OK:SELECT password_hash FROM customers LIMIT 1"
+  ],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "P2",
+  "name": "personal data under a camelCase name",
+  "sql": "SET ROLE app_owner; CREATE TABLE deliveries (id integer, \"phoneNumber\" text); RESET ROLE; GRANT SELECT ON deliveries TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.personal-data.public\\.deliveries.*phoneNumber",
+  "prove": [
+   "OK:SELECT \"phoneNumber\" FROM deliveries"
+  ],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "P3",
+  "name": "personal data under a name that says nothing",
+  "sql": "SET ROLE app_owner; CREATE TABLE extra (id integer, field_7 text); INSERT INTO extra VALUES (1, 'anna@example.test'); RESET ROLE; GRANT SELECT ON extra TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.personal-data.public\\.extra",
+  "prove": [
+   "OK:SELECT field_7 FROM extra"
+  ],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "W1",
+  "name": "dblink can be called",
+  "sql": "CREATE SCHEMA ext; CREATE EXTENSION dblink SCHEMA ext; GRANT USAGE ON SCHEMA ext TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.way-out.extension dblink",
+  "prove": [],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "W2",
+  "name": "may read files of the server",
+  "sql": "GRANT EXECUTE ON FUNCTION pg_read_file(text) TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.way-out.*pg_read_file",
+  "prove": [
+   "OK:SELECT length(pg_read_file('PG_VERSION'))"
+  ],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ },
+ {
+  "id": "W3",
+  "name": "may use a foreign server",
+  "sql": "CREATE EXTENSION postgres_fdw; CREATE SERVER other FOREIGN DATA WRAPPER postgres_fdw; GRANT USAGE ON FOREIGN SERVER other TO agent_ron;",
+  "undo": "",
+  "expect": "^LOOK.way-out.server other",
+  "prove": [],
+  "calls": "",
+  "s2": "",
+  "min": 0
+ }
+]
