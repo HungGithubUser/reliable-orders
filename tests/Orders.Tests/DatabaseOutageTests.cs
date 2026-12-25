@@ -176,14 +176,7 @@ public class DatabaseOutageTests : IAsyncLifetime
         _app = StartApp(timeouts: ";Options=-c statement_timeout=1s", maxPollIntervalMs: 6000, parkSlowMessageAfter: "00:00:08");
         var client = _app.CreateClient();
         await using var db = Npgsql.NpgsqlDataSource.Create(_postgres.GetConnectionString());
-        await using (var cmd = db.CreateCommand("""
-            create function slow_customer() returns trigger language plpgsql as $$
-            begin
-                if new.customer_id = 'slow' then perform pg_sleep(5); end if;
-                return new;
-            end $$;
-            create trigger slow_customer before insert on order_summaries for each row execute function slow_customer();
-            """)) await cmd.ExecuteNonQueryAsync();
+        await MakeOneCustomerSlowAsync(db);
 
         Guid slow = Guid.NewGuid(), next = Guid.NewGuid();
         await ProduceOrderPlacedAsync(slow, customerId: "slow", partition: 0, hasKey);
@@ -198,6 +191,50 @@ public class DatabaseOutageTests : IAsyncLifetime
         await using var parked = db.CreateCommand("select error from dead_letters where payload like $1");
         parked.Parameters.Add(new Npgsql.NpgsqlParameter { Value = $"%{slow}%" });
         Assert.Contains("timed out", (string?)await parked.ExecuteScalarAsync());
+    }
+
+    /// <summary>A limit of this sample, described in the README: one loop reads all partitions, so they all wait for the slow message.</summary>
+    [Fact]
+    public async Task While_a_slow_message_is_retried_the_other_partitions_wait_too()
+    {
+        await _app.DisposeAsync();
+        _app = StartApp(timeouts: ";Options=-c statement_timeout=1s", parkSlowMessageAfter: "00:00:20");
+        var client = _app.CreateClient();
+        await using var db = Npgsql.NpgsqlDataSource.Create(_postgres.GetConnectionString());
+        await MakeOneCustomerSlowAsync(db);
+
+        Guid slow = Guid.NewGuid(), other = Guid.NewGuid();
+        await ProduceOrderPlacedAsync(slow, customerId: "slow", partition: 0);
+        await WaitForAsync(async () => await CountAsync("select count(*) from pg_stat_activity where wait_event = 'PgSleep'") > 0, "The slow message was not tried");
+        await ProduceOrderPlacedAsync(other, partition: 1);
+        await WaitForAsync(async () => (await client.GetAsync($"/orders/{other}")).StatusCode == System.Net.HttpStatusCode.OK, "The order on the other partition was not applied");
+
+        Assert.Equal(1, await CountAsync("select count(*) from dead_letters")); // the slow message was parked first
+
+        async Task<long> CountAsync(string sql)
+        {
+            await using var cmd = db.CreateCommand(sql);
+            return (long)(await cmd.ExecuteScalarAsync())!;
+        }
+
+        static async Task WaitForAsync(Func<Task<bool>> condition, string otherwise)
+        {
+            for (var deadline = DateTime.UtcNow.AddSeconds(90); !await condition(); await Task.Delay(100))
+                Assert.True(DateTime.UtcNow < deadline, otherwise);
+        }
+    }
+
+    private static async Task MakeOneCustomerSlowAsync(Npgsql.NpgsqlDataSource db)
+    {
+        await using var cmd = db.CreateCommand("""
+            create function slow_customer() returns trigger language plpgsql as $$
+            begin
+                if new.customer_id = 'slow' then perform pg_sleep(5); end if;
+                return new;
+            end $$;
+            create trigger slow_customer before insert on order_summaries for each row execute function slow_customer();
+            """);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     /// <summary>The handler waits for the database and does not poll. After max.poll.interval.ms the consumer leaves the group,
