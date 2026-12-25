@@ -42,14 +42,20 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
         _time = time;
         _log = log;
         _options = options ?? new ReliabilityMonitorOptions();
+        // No measurement while the numbers are unknown: the last ones, or a 0, would look like a healthy outbox during an outage.
         var meter = meters.Create(MeterName);
-        meter.CreateObservableGauge("orders.outbox.unpublished", () => _snapshot?.Unpublished ?? 0, "{message}", "Outbox rows not yet published to the broker");
-        meter.CreateObservableGauge("orders.outbox.oldest_unpublished_age", () => _snapshot?.OldestUnpublishedAge.TotalSeconds ?? 0, "s", "Age of the oldest unpublished outbox row");
-        meter.CreateObservableGauge("orders.outbox.parked", () => _snapshot?.Parked ?? 0, "{message}", "Outbox rows that Kafka refused; each holds back the later rows of its order");
-        meter.CreateObservableGauge("orders.dead_letters.open", () => _snapshot?.OpenDeadLetters ?? 0, "{message}", "Dead-lettered messages not yet replayed or skipped");
+        meter.CreateObservableGauge("orders.outbox.unpublished", () => Measure(s => s.Unpublished), "{message}", "Outbox rows not yet published to the broker");
+        meter.CreateObservableGauge("orders.outbox.oldest_unpublished_age", () => Measure(s => s.OldestUnpublishedAge.TotalSeconds), "s", "Age of the oldest unpublished outbox row");
+        meter.CreateObservableGauge("orders.outbox.parked", () => Measure(s => s.Parked), "{message}", "Outbox rows that Kafka refused; each holds back the later rows of its order");
+        meter.CreateObservableGauge("orders.dead_letters.open", () => Measure(s => s.OpenDeadLetters), "{message}", "Dead-lettered messages not yet replayed or skipped");
     }
 
     public Snapshot? Current => _snapshot;
+
+    private Snapshot? Fresh() => _snapshot is { } s && _time.GetUtcNow() - s.ReadAt <= _options.StaleAfter ? s : null;
+
+    private IEnumerable<Measurement<T>> Measure<T>(Func<Snapshot, T> read) where T : struct =>
+        Fresh() is { } s ? [new Measurement<T>(read(s))] : [];
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -82,10 +88,8 @@ public sealed class ReliabilityMonitor : BackgroundService, IHealthCheck
 
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
     {
-        var s = _snapshot;
-        var stale = _options.StaleAfter;
-        if (s is null || _time.GetUtcNow() - s.ReadAt > stale)
-            return Task.FromResult(HealthCheckResult.Unhealthy($"Database unreadable: no reliability numbers for more than {stale.TotalSeconds:F0} s"));
+        if (Fresh() is not { } s)
+            return Task.FromResult(HealthCheckResult.Unhealthy($"Database unreadable: no reliability numbers for more than {_options.StaleAfter.TotalSeconds:F0} s"));
 
         var data = new Dictionary<string, object>
         {
