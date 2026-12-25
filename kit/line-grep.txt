@@ -1,0 +1,1 @@
+LC_ALL=C grep -rnIiE "passw|_pass|pwd|secret|api[_-]?key|token|PRIVATE KEY|bearer |_live_|gh[opsu]_|hooks\.slack|://[^/ :@]+:[^/ @]+@" .
