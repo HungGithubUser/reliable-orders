@@ -1,0 +1,45 @@
+name: lab
+on:
+  push:
+    branches: ['lab/**']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: zsh on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y -q zsh >/dev/null
+      - name: database
+        run: bash kit/db.sh
+      - run: zsh kit/basic.sh
+        if: always()
+      - run: zsh kit/fixed.sh
+        if: always()
+      - run: zsh kit/dotnet.sh
+        if: always()
+      - run: zsh kit/node.sh
+        if: always()
+      - run: zsh kit/rails.sh
+        if: always()
+      - run: zsh kit/docker.sh
+        if: always() && runner.os == 'Linux'
+      - run: zsh kit/tool.sh
+        if: always()

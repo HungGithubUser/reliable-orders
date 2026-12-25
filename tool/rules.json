@@ -1,0 +1,6 @@
+{
+  "target": "",
+  "rules": [
+    { "on": "POST /orders", "call": 1, "fail": "lost" }
+  ]
+}

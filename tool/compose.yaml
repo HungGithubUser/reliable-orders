@@ -1,0 +1,9 @@
+services:
+  tool:
+    image: node:24-alpine
+    init: true
+    working_dir: /work
+    volumes: [".:/work"]
+    ports: ["127.0.0.1:8090:8090"]                      # only this machine can reach it
+    extra_hosts: ["host.docker.internal:host-gateway"]  # a test system on this machine
+    entrypoint: ["node", "check-tool.mjs"]

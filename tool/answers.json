@@ -1,0 +1,5 @@
+[
+  { "on": "POST /orders", "status": 201, "body": { "orderId": "A-{n}", "product": "{body.product}", "quantity": "{body.quantity}" } },
+  { "on": "DELETE /orders/*", "status": 200, "body": { "cancelled": true } },
+  { "on": "GET /orders/*", "status": 200, "body": { "orderId": "A-1", "product": "P-10", "quantity": 2 } }
+]
