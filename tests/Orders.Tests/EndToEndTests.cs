@@ -58,6 +58,18 @@ public class EndToEndTests(Infrastructure infra) : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Conflict, cancel.StatusCode);
     }
 
+    [Fact]
+    public async Task A_payment_without_an_id_does_not_pay_the_order()
+    {
+        var id = Guid.NewGuid();
+        await _http.PutAsJsonAsync($"/orders/{id}", new { customerId = "c-1", amount = 10m });
+
+        var empty = await _http.PostAsJsonAsync($"/orders/{id}/payment", new { });
+        var real = await _http.PostAsJsonAsync($"/orders/{id}/payment", new { paymentId = "pay-1" });
+
+        Assert.Equal((HttpStatusCode.Conflict, HttpStatusCode.Accepted), (empty.StatusCode, real.StatusCode));
+    }
+
     private async Task<OrderSummary> EventuallyAsync(Guid id, Func<OrderSummary, bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(30);
