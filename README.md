@@ -260,6 +260,7 @@ Most test projects here back one or more posts that explain the result in plain 
 ### [Wolverine.Tests](tests/Wolverine.Tests)
 
 - [Wolverine's durable outbox when RabbitMQ is down: 200 of 200 delivered, and what Inline and Buffered sending lose](https://hunggithubuser.github.io/reliable-backend/blog/wolverine-durable-outbox-rabbitmq-outage-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- How small Maximum Pool Size can be for Wolverine's durable inbox and outbox on PostgreSQL: five replicas with pools of 2, 4 and 20, and what happens when a handler keeps a connection from the same pool ([WolverineConnectionPoolTests](tests/Wolverine.Tests/WolverineConnectionPoolTests.cs))
 
 ## Trade-offs worth knowing
 
