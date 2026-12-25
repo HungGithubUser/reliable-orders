@@ -86,23 +86,26 @@ public sealed class OrderEventsConsumer(
             return;
         }
 
+        var (keyHasOpen, skippedPayload) = message.Key is null ? (false, null) : await FindDeadLettersAsync(message.Key, messageId, ct);
+        if (skippedPayload == Text(message.Value)) return; // somebody skipped this message, and it stays skipped: see OpenAgain
+
         // Per-entity parking: if an earlier message of this order is dead-lettered and not resolved yet, applying this
         // one now would apply the order's events out of order (OrderPaid without OrderPlaced). Park it behind the
         // failed one; other orders on the partition keep flowing. DeadLetterReplayer applies them in order later.
-        if (message.Key is { } key && await HasOpenDeadLettersAsync(key, ct))
+        if (message.Key is { } key && keyHasOpen)
         {
             if (await ParkBehindOpenAsync(messageId, key, type, message.Value, result.TopicPartitionOffset, ct))
             {
                 log.LogWarning("Parking {MessageId}: an earlier message of {Key} is dead-lettered", messageId, key);
                 return;
             }
-            if (await HasOpenDeadLettersAsync(key, ct)) return; // an earlier delivery of this message parked it already
+            if ((await FindDeadLettersAsync(key, messageId, ct)).KeyHasOpen) return; // an earlier delivery of this message parked it already
             // Otherwise a replay resolved the order's last open message since the first check: apply this one.
         }
 
         // A message without a key is not caught above. It is parked already if parking it took longer than max.poll.interval.ms
         // (see slowSince below): the consumer had left the group by then, so the offset was not stored and it comes again.
-        if (message.Key is null && await IsParkedAsync(messageId, ct)) return;
+        if (message.Key is null && await IsParkedOrSkippedAsync(messageId, message.Value, ct)) return;
 
         var attempts = 0;
         var outageRetries = 0;
@@ -206,17 +209,28 @@ public sealed class OrderEventsConsumer(
     private static Guid IdFromPosition(TopicPartitionOffset position) =>
         new(MD5.HashData(Encoding.UTF8.GetBytes($"{position.Topic}/{position.Partition.Value}/{position.Offset.Value}")));
 
-    private async Task<bool> HasOpenDeadLettersAsync(string key, CancellationToken ct)
+    /// <summary>One query, because it runs for every message with a key.</summary>
+    /// <returns>Whether a message of this key is open, and the payload that was skipped under this message id, if any. The skip is read
+    /// from dead_letters because processed_messages can be emptied to rebuild the read model, and OutboxCleanup deletes its old rows.</returns>
+    private async Task<(bool KeyHasOpen, string? SkippedPayload)> FindDeadLettersAsync(string key, Guid messageId, CancellationToken ct)
     {
-        await using var cmd = db.CreateCommand("select exists (select 1 from dead_letters where entity_key = $1 and resolved_at is null)");
+        await using var cmd = db.CreateCommand("""
+            select exists (select 1 from dead_letters where entity_key = $1 and resolved_at is null),
+                   (select payload from dead_letters where message_id = $2 and resolution = 'skipped')
+            """);
         cmd.Parameters.Add(new NpgsqlParameter { Value = Text(key) });
-        return (bool)(await cmd.ExecuteScalarAsync(ct))!;
+        cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        await r.ReadAsync(ct);
+        return (r.GetBoolean(0), r.IsDBNull(1) ? null : r.GetString(1));
     }
 
-    private async Task<bool> IsParkedAsync(Guid messageId, CancellationToken ct)
+    private async Task<bool> IsParkedOrSkippedAsync(Guid messageId, string? payload, CancellationToken ct)
     {
-        await using var cmd = db.CreateCommand("select exists (select 1 from dead_letters where message_id = $1 and resolved_at is null)");
+        await using var cmd = db.CreateCommand(
+            "select exists (select 1 from dead_letters where message_id = $1 and (resolved_at is null or resolution = 'skipped' and payload = $2))");
         cmd.Parameters.Add(new NpgsqlParameter { Value = messageId });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Text(payload) });
         return (bool)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
