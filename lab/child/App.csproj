@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <EfMajor Condition="'$(EfMajor)' == ''">10</EfMajor>
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(EfMajor)' == '11'">net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EfMajor)' == '9'">
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="9.0.23" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.4" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EfMajor)' == '10'">
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EfMajor)' == '11'">
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
+  </ItemGroup>
+</Project>
