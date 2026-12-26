@@ -1,0 +1,8 @@
+{
+  "name": "thu-tien",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test --test-concurrency=1 --test-timeout=20000 test/*.test.ts" },
+  "dependencies": { "pg": "^8.16.0" },
+  "devDependencies": { "@types/node": "^24.0.0", "@types/pg": "^8.15.0" }
+}
