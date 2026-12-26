@@ -1,0 +1,59 @@
+diff --git a/schema.sql b/schema.sql
+index 2fc4a4a..c73ec00 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -5,12 +5,13 @@ create table if not exists appliances (
+ );
+ 
+ create table if not exists messages (
+-  id              text primary key,
++  id              text not null, -- chosen by the chat widget
+   conversation_id text not null,
+   customer_id     text not null,
+   text            text not null,
+   reply           text,
+-  received_at     timestamptz not null default clock_timestamp()
++  received_at     timestamptz not null default clock_timestamp(),
++  primary key (customer_id, conversation_id, id)
+ );
+ 
+ create table if not exists bookings (
+diff --git a/src/assistant.ts b/src/assistant.ts
+index 039320a..9e0d9a9 100644
+--- a/src/assistant.ts
++++ b/src/assistant.ts
+@@ -24,6 +24,10 @@ const tools: ToolDefinition[] = [
+ export type IncomingMessage = ToolContext & { messageId: string; text: string };
+ export type Outcome = { status: 'answered'; reply: string } | { status: 'in_progress' };
+ 
++// The widget chooses the id, so it is unique only inside one conversation of one customer.
++const THIS_MESSAGE = 'id = $1 and conversation_id = $2 and customer_id = $3';
++const key = (message: IncomingMessage) => [message.messageId, message.conversationId, message.customerId];
++
+ export async function handleMessage(deps: Deps, message: IncomingMessage): Promise<Outcome> {
+   // The chat widget sends a message again when it gets no answer. The first one to insert the id does the work.
+   const claimed = await deps.db.query(
+@@ -34,19 +38,19 @@ export async function handleMessage(deps: Deps, message: IncomingMessage): Promi
+ 
+   try {
+     const reply = await converse(deps, message);
+-    await deps.db.query('update messages set reply = $2 where id = $1', [message.messageId, reply]);
++    await deps.db.query(`update messages set reply = $4 where ${THIS_MESSAGE}`, [...key(message), reply]);
+     return { status: 'answered', reply };
+   } catch (error) {
+     // Release the message, so that sending it again works.
+-    await deps.db.query('delete from messages where id = $1', [message.messageId]);
++    await deps.db.query(`delete from messages where ${THIS_MESSAGE}`, key(message));
+     throw error;
+   }
+ }
+ 
+ async function earlierOutcome(deps: Deps, message: IncomingMessage): Promise<Outcome> {
+   const { rows } = await deps.db.query<{ reply: string | null }>(
+-    'select reply from messages where id = $1 and customer_id = $2',
+-    [message.messageId, message.customerId],
++    `select reply from messages where ${THIS_MESSAGE}`,
++    key(message),
+   );
+   const reply = rows[0]?.reply;
+   return reply ? { status: 'answered', reply } : { status: 'in_progress' };

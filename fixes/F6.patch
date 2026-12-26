@@ -1,0 +1,89 @@
+diff --git a/src/assistant.ts b/src/assistant.ts
+index 039320a..23ecbdf 100644
+--- a/src/assistant.ts
++++ b/src/assistant.ts
+@@ -57,18 +57,23 @@ async function converse(deps: Deps, message: IncomingMessage): Promise<string> {
+   messages.push({ role: 'user', content: [{ type: 'text', text: message.text }] });
+   const system = await systemPrompt(deps, message.customerId);
+ 
++  const notices = new Map<string, string>(); // one for each appliance; '' when the appliance is not known
+   for (let step = 0; step < MAX_STEPS; step++) {
+     const answer = await deps.model.answer({ system, messages, tools });
+     messages.push({ role: 'assistant', content: answer });
+ 
+     const calls = answer.filter((block) => block.type === 'tool_use');
+     if (calls.length === 0) {
+-      return answer.map((block) => (block.type === 'text' ? block.text : '')).join('\n').trim();
++      const text = answer.map((block) => (block.type === 'text' ? block.text : '')).join('\n').trim();
++      return [text, ...new Set(notices.values())].join('\n\n');
+     }
+ 
+     const results: ChatMessage = { role: 'user', content: [] };
++    if (calls.some((call) => call.name === 'book_visit')) notices.delete(''); // the assistant tries again
+     for (const call of calls) {
+       const result = await runTool(deps, message, call);
++      if (result.notice) notices.set(result.about ?? '', result.notice);
++      else if (result.about) notices.delete(result.about); // booked now: an earlier failure for this appliance is over
+       results.content.push({ type: 'tool_result', tool_use_id: call.id, content: result.content, is_error: result.isError });
+     }
+     messages.push(results);
+diff --git a/src/bookVisit.ts b/src/bookVisit.ts
+index 3155d12..02d3162 100644
+--- a/src/bookVisit.ts
++++ b/src/bookVisit.ts
+@@ -12,23 +12,37 @@ export const bookVisitInput = z.object({
+ });
+ 
+ export type ToolContext = { conversationId: string; customerId: string };
+-export type ToolResult = { content: string; isError: boolean };
++// The notice goes to the customer as it is, whatever the model writes.
++// `about` is the appliance of a booking: a later result for the same appliance replaces the notice.
++export type ToolResult = { content: string; isError: boolean; notice?: string; about?: string };
+ 
+-const failed = (content: string): ToolResult => ({ content, isError: true });
++const failed = (content: string, about?: string, when = ''): ToolResult => ({
++  content,
++  isError: true,
++  notice: `Please note: no visit has been booked for ${about ? about + when : 'this request'}.`,
++  about,
++});
++
++// Also when the rest of the input is wrong, so that the notice can name the appliance.
++function applianceOf(rawInput: unknown): string | undefined {
++  const id = (rawInput as { applianceId?: unknown } | null)?.applianceId;
++  return typeof id === 'string' && /^[\w-]{1,40}$/.test(id) ? id : undefined;
++}
+ 
+ export async function bookVisit(deps: Deps, context: ToolContext, rawInput: unknown): Promise<ToolResult> {
+   const parsed = bookVisitInput.safeParse(rawInput);
+-  if (!parsed.success) return failed(`Invalid input: ${z.prettifyError(parsed.error)}`);
++  if (!parsed.success) return failed(`Invalid input: ${z.prettifyError(parsed.error)}`, applianceOf(rawInput));
+   const input = parsed.data;
++  const when = ` on ${input.date}, ${input.window}`;
+ 
+-  if (input.date < today(deps.now())) return failed('The date is in the past.');
++  if (input.date < today(deps.now())) return failed('The date is in the past.', input.applianceId, when);
+ 
+   // The customer comes from the signed-in session, never from the model.
+   const appliance = await deps.db.query('select 1 from appliances where id = $1 and customer_id = $2', [
+     input.applianceId,
+     context.customerId,
+   ]);
+-  if (appliance.rowCount === 0) return failed('This customer has no appliance with that id.');
++  if (appliance.rowCount === 0) return failed('This customer has no appliance with that id.', input.applianceId, when);
+ 
+   const id = randomUUID();
+   await deps.db.query(
+@@ -43,10 +57,10 @@ export async function bookVisit(deps: Deps, context: ToolContext, rawInput: unkn
+       id,
+       visit.visitNumber,
+     ]);
+-    return { content: `Booked: ${input.date}, ${input.window}. Visit number ${visit.visitNumber}.`, isError: false };
++    return { content: `Booked: ${input.date}, ${input.window}. Visit number ${visit.visitNumber}.`, isError: false, about: input.applianceId };
+   } catch (error) {
+     if (!(error instanceof PlanningError)) throw error;
+     await deps.db.query(`update bookings set status = 'failed' where id = $1`, [id]);
+-    return failed(`The visit could not be booked: ${error.message}.`);
++    return failed(`The visit could not be booked: ${error.message}.`, input.applianceId, when);
+   }
+ }

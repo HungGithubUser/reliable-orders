@@ -1,0 +1,31 @@
+name: sample-ai-check
+on:
+  workflow_dispatch:
+  push:
+    branches: [sample-ai-check]
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        variant: [base, F1, F2, F3, F4, F5, F6, F7, F8, all]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bash check.sh ${{ matrix.variant }}
