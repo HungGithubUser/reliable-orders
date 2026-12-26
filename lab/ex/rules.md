@@ -1,0 +1,3 @@
+- A function that saves or takes a payment needs a request ID. A second call with the same ID saves nothing new and gives no error.
+- If the ticket does not say what happens after a double click or a lost connection, ask me before you write code.
+- Do not change existing tests unless I agree.
