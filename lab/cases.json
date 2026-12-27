@@ -1,0 +1,18 @@
+[
+{"id":"git-status","dir":"click-git","cmd":"git status","ask":"What did I change so far?","q":"modified deleted"},
+{"id":"git-log","dir":"click-git","cmd":"git log -n 30","ask":"What changed lately in this project?","q":"commit template tutorial"},
+{"id":"git-diff-small","dir":"click-git","cmd":"git diff 8.5.0 8.5.1 -- src","ask":"Review the changes in src between 8.5.0 and 8.5.1.","q":"removed function class","manual":"rtk git diff --no-compact 8.5.0 8.5.1 -- src"},
+{"id":"git-diff-large","dir":"click-git","cmd":"git diff 8.3.0 8.5.1 -- src","ask":"Review the changes in src between 8.3.0 and 8.5.1.","q":"removed class deprecated","manual":"rtk git diff --no-compact 8.3.0 8.5.1 -- src"},
+{"id":"vitest-one","dir":"ufo","cmd":"npx vitest run","ask":"Run the tests and fix what fails.","q":"FAIL failed expected error"},
+{"id":"vitest-many","dir":"ufo-many","cmd":"npx vitest run","ask":"Run the tests and fix what fails.","q":"FAIL failed expected error"},
+{"id":"dotnet-test","dir":"gc","cmd":"dotnet test -f net10.0","ask":"Run the tests and fix what fails.","q":"FAIL failed expected error","manual":"rtk dotnet test -f net10.0"},
+{"id":"rspec-coverage","dir":"faraday","cmd":"bundle exec rspec spec/faraday","ask":"Run the tests and fix what fails.","q":"FAIL failed expected error"},
+{"id":"rspec","dir":"faraday","cmd":"COVERAGE=false bundle exec rspec spec/faraday","ask":"Run the tests and fix what fails.","q":"FAIL failed expected error"},
+{"id":"pytest","dir":"click","cmd":"pytest","ask":"Run the tests and fix what fails.","q":"FAIL failed expected error"},
+{"id":"tsc","dir":"ufo-type","cmd":"npx tsc --noEmit","ask":"Does it compile? Fix the errors.","q":"error"},
+{"id":"dotnet-build","dir":"gc-build","cmd":"dotnet build","ask":"Does it compile? Fix the errors.","q":"error"},
+{"id":"traceback","dir":"trace","cmd":"python3 fetch.py","ask":"Why does this script crash?","q":"Error exception refused"},
+{"id":"eslint","dir":"express","cmd":"npx eslint ./lib ./examples --rule 'no-var: warn' --rule 'no-undef: error'","ask":"Run the linter and fix the errors.","q":"error not defined"},
+{"id":"docker-logs","dir":"trace","cmd":"docker logs shopdb","ask":"An insert failed. Which one and why?","q":"ERROR failed","manual":"rtk bypass docker logs shopdb"},
+{"id":"docker-logs-late","dir":"trace","cmd":"docker logs shopdb2","ask":"An insert failed. Which one and why?","q":"ERROR failed","manual":"rtk bypass docker logs shopdb2"}
+]

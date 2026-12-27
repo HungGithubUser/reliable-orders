@@ -1,0 +1,18 @@
+{
+"git-status":[["staged file","src/click/core\\.py"],["deleted file","docs/wincmd\\.md"],["untracked file","notes\\.txt"]],
+"git-log":[["30th commit","Split out types tests\\.(?! ?\\(#)"],["newest date","Nov 5|2026-11-0[56]|(weeks?|days|months?) ago"],["sentence from a body","Adopt the same template as the Briefcase"]],
+"git-diff-small":[["changed file","src/click/_winconsole\\.py"],["removed line","GetCommandLineW = WINFUNCTYPE"],["added line","def __reduce_ex__"]],
+"git-diff-large":[["last file","src/click/utils\\.py"],["removed line in it","class PacifyFlushWrapper"],["added line in it","return globals\\(\\)\\[f\"_\\{name\\}\"\\]"]],
+"vitest-one":[["test name","cleanDoubleSlashes (> )?http://example\\.com/analyze//http://localhost:3000//"],["expected value","http://example\\.com/analyze/http://localhost:3000/"],["file:line","double-slash\\.test\\.ts:15"]],
+"vitest-many":[["how many failed","17 failed|FAIL \\(17\\)|17 fail"],["last failing test","/foo%20bar/ == /foo bar"],["its file:line","utilities\\.test\\.ts:274"]],
+"dotnet-test":[["test name","GuardAgainstStringTooShort\\.DoesNothingGivenNonEmptyString"],["message","with length 1 is too short"],["file:line","GuardAgainstStringTooShort\\.cs:(line )?12"]],
+"rspec":[["test name","raises Faraday::ConflictError for 409 responses"],["expected/actual","expected Faraday::ConflictError, got #<Faraday::ClientError"],["file:line","raise_error_spec\\.rb:9[56]"]],
+"pytest":[["test name","negative width"],["assertion","assert '' == '\\.\\.\\.'"],["file:line","test_make_default_short_help\\.py:63"]],
+"tsc":[["error code","TS2322"],["file:line","utils\\.ts[(:]251|251[:,]43"],["message","'number' is not assignable to type 'string'"]],
+"dotnet-build":[["error code","CS0103"],["file:line","GuardAgainstStringLengthExtensions\\.cs[(:]61"],["message","'maximumLength' does not exist"]],
+"traceback":[["our own line","fetch\\.py\", line 5"],["first cause","ConnectionRefusedError: \\[Errno 111\\]"],["last exception","requests\\.exceptions\\.ConnectionError"]],
+"eslint":[["file","lib/utils\\.js"],["line","76:10|:76|76\\b"],["rule and name","typeList.*no-undef|no-undef.*typeList"]],
+"docker-logs":[["error","orders_pkey"],["key","\\(id\\)=\\(97\\)"],["statement","values \\(97, 12\\.00\\)"]],
+"rspec-coverage":[["test name","raises Faraday::ConflictError for 409 responses"],["expected/actual","expected Faraday::ConflictError, got #<Faraday::ClientError"],["file:line","raise_error_spec\\.rb:9[56]"]],
+"docker-logs-late":[["error","orders_pkey"],["key","\\(id\\)=\\(97\\)"],["statement","values \\(97, 12\\.00\\)"]]
+}

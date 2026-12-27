@@ -1,0 +1,49 @@
+name: lab
+on:
+  push:
+    branches: ['lab/token-tools']
+permissions:
+  contents: read
+jobs:
+  run:
+    name: token-tools ${{ matrix.run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+      - run: bash lab/setup.sh "$RUNNER_TEMP/work"
+      - run: bash lab/tools.sh "$RUNNER_TEMP/tools"
+      - run: |
+          mkdir -p "$RUNNER_TEMP/out/superpowers"
+          CLAUDE_PLUGIN_ROOT="$RUNNER_TEMP/tools/sp" sh "$RUNNER_TEMP/tools/sp/hooks/session-start" > "$RUNNER_TEMP/out/superpowers/session-start.txt"
+      - run: |
+          export PATH="$RUNNER_TEMP/tools/bin:$PATH" CM="$RUNNER_TEMP/tools/cm/plugins/claude-code"
+          [ -d "$RUNNER_TEMP/tools/gf" ] && export GF=1
+          node lab/run.mjs "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" full
+          python3 lab/count.py "$RUNNER_TEMP/out"
+          { node -v; dotnet --version; ruby -v; python3 -V; rtk --version || true; } > "$RUNNER_TEMP/out/versions.txt" 2>&1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ matrix.run }}
+          path: ${{ runner.temp }}/out
