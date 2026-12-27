@@ -212,6 +212,7 @@ Most test projects here back one or more posts that explain the result in plain 
 ### [AzureServiceBus.Tests](tests/AzureServiceBus.Tests)
 
 - [Azure Service Bus peek-lock in .NET: with lock renewal off, a slow handler ran 10 times and was dead-lettered](https://hunggithubuser.github.io/reliable-backend/blog/azure-service-bus-peek-lock-slow-handler-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+- [Azure Service Bus sessions in .NET: what happens to the order when the session lock is lost](https://hunggithubuser.github.io/reliable-backend/blog/azure-service-bus-session-lock-lost-order-dotnet.html?utm_source=github&utm_campaign=readme-posts)
 
 ### [EfConcurrency.Tests](tests/EfConcurrency.Tests)
 
