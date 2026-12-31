@@ -235,6 +235,10 @@ Most test projects here back one or more posts that explain the result in plain 
 
 - KafkaFlow 4.2.0 when a second consumer joins (cooperative-sticky, slow handlers, full buffers) and when the process is killed, with controls: the KafkaFlow part of [Per-key parallel Kafka consumers in .NET](https://hunggithubuser.github.io/reliable-backend/blog/kafka-parallel-consumer-dotnet.html?utm_source=github&utm_campaign=readme-posts#libraries)
 
+### [KafkaPoisonMessage.Tests](tests/KafkaPoisonMessage.Tests)
+
+- [Kafka poison message in .NET: catch-and-continue drops it, a crash skips it or blocks the partition, a dead-letter topic keeps it](https://hunggithubuser.github.io/reliable-backend/blog/kafka-poison-message-deserialization-error-dotnet.html?utm_source=github&utm_campaign=readme-posts)
+
 ### [KafkaShutdown.Tests](tests/KafkaShutdown.Tests)
 
 - [Kafka consumer shutdown in .NET, tested: without Close() the partition stalled 44 s; a SIGKILL under auto-commit lost a message](https://hunggithubuser.github.io/reliable-backend/blog/kafka-consumer-sigterm-sigkill-graceful-shutdown-dotnet.html?utm_source=github&utm_campaign=readme-posts)
